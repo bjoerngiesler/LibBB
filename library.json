@@ -1,18 +1,19 @@
 {
   "name": "LibBB",
-  "version": "0.0.1",
-  "keywords": "BB8, droid, utility",
-  "description": "Common code for the Bavaria Builders BB8 framework",
+  "version": "1.0.0",
+  "keywords": "droid, robotics, runloop, console, subsystem, servo, motor",
+  "description": "Common code for the Bavarian Builders droids and Monaco Remotes: runloop, subsystems, console, parameters, motors, servos, IMU, controllers",
   "repository":
   {
     "type": "git",
-    "url": "https://github.com/bjoerngiesler/Droids"
+    "url": "https://github.com/bjoerngiesler/LibBB"
   },
   "frameworks": "arduino",
   "platforms":
   [
-    "avr",
+    "espressif32",
+    "atmelsam",
     "mbed_nano",
-    "atmelsam"
+    "avr"
   ]
 }

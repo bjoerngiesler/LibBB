@@ -79,6 +79,7 @@ private:
   float dataRate_;
   int32_t intLastTS_;
   bool intRunning_ = false;
+  unsigned long lastUpdateMicros_ = 0;  // for the filter's time step (see update())
   uint8_t addr_;
   
   RotationAroundZ rot_;

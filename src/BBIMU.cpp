@@ -125,6 +125,17 @@ bool bb::IMU::update(bool block) {
   imu_.readGyroscope(lastP_, lastR_, lastH_);
   imu_.readAcceleration(lastX_, lastY_, lastZ_);
 
+  // The filter integrates the rates over its time step. A fixed 1/dataRate_ lost angle whenever the loop ran late
+  // (a 15 ms cycle counted as 9.6 ms): D-O's heading came out 7-26% short in turns. So: the time that really
+  // passed since the last update (the gyro reading is the current rate, held over that interval).
+  unsigned long now = micros();
+  if(lastUpdateMicros_ != 0) {
+    float dt = (now - lastUpdateMicros_) / 1e6f;
+    if(dt < 0.001f) dt = 0.001f;
+    if(dt > 0.1f) dt = 0.1f;            // after a long pause (self test, storage): don't extrapolate a stale rate
+    madgwick_.begin(1.0f / dt);         // begin() only sets the time step
+  }
+  lastUpdateMicros_ = now;
   madgwick_.updateIMU(lastP_+calP_, lastR_+calR_, lastH_+calH_, lastX_, lastY_, lastZ_);
 
   return true;

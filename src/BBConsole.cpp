@@ -1,6 +1,12 @@
 #include "BBConsole.h"
 #include "BBConfigStorage.h"
 #include "BBRunloop.h"
+#include "BBCrash.h"
+// Projects with BBRemotes (the droids) get the parameter commands on BBRemotes' registry
+#if __has_include(<LibBBRemotes.h>)
+#include <LibBBRemotes.h>
+#define BB_HAVE_BBREMOTES 1
+#endif
 #include <cstdarg>
 #include <Wire.h>
 
@@ -270,10 +276,36 @@ bb::Result bb::Console::handleConsoleCommand(const std::vector<String>& words, C
 	}
 
 	else if(words[0] == "store") {
+#if defined(BB_HAVE_BBREMOTES)
+		if(!bb::rmt::ParameterRegistry::global().save()) return RES_CMD_FAILURE;
+#endif
 		ConfigStorage::storage.writeAll();
 		ConfigStorage::storage.commit();
 		return RES_OK;
-	} 
+	}
+
+#if defined(BB_HAVE_BBREMOTES)
+	else if(words[0] == "params") {
+		if(words.size() != 1) return RES_CMD_INVALID_ARGUMENT_COUNT;
+		stream->printf("%s", bb::rmt::ParameterRegistry::global().toString().c_str());
+		return RES_OK;
+	}
+
+	else if(words[0] == "param") {
+		if(words.size() != 4) return RES_CMD_INVALID_ARGUMENT_COUNT;
+		bb::rmt::Parameter* p = bb::rmt::ParameterRegistry::global().find(words[1].c_str(), words[2].c_str());
+		if(p == nullptr) return RES_PARAM_NO_SUCH_PARAMETER;
+		if(!p->setFromString(words[3].c_str())) return RES_CMD_INVALID_ARGUMENT;
+		return RES_OK;
+	}
+#endif
+
+#if defined(ARDUINO_ARCH_SAMD)
+	else if(words[0] == "crash") {
+		bb::crash::report();
+		return RES_OK;
+	}
+#endif
 
 	else if(words[0] == "scan_i2c") {
 		bb::Runloop::runloop.excuseOverrun();
@@ -319,7 +351,14 @@ void bb::Console::printHelpAllSubsystems(ConsoleStream* stream) {
 	stream->printf("    start                   Start all stopped subsystems (use '<subsys> start' to start individual subsystem)\n");
 	stream->printf("    stop                    Stop all started subsystems (use '<subsys> stop' to stop individual subsystem)\n");
 	stream->printf("    restart                 Restart (stop, then start) all started subsystems\n");
-	stream->printf("    store                   Store all parameters oto flash\n");
+	stream->printf("    store                   Store all parameters to flash\n");
+#if defined(BB_HAVE_BBREMOTES)
+	stream->printf("    params                  List the parameters\n");
+	stream->printf("    param <group> <name> <value>  Set a parameter (store keeps it)\n");
+#endif
+#if defined(ARDUINO_ARCH_SAMD)
+	stream->printf("    crash                   Memory, last reset cause, last crash\n");
+#endif
 	stream->printf("    scan_i2c                Scan the i2c bus and output all reporting addresses\n");
 	stream->printf("The following standard commands are supported by all subsystems:\n");
 	stream->printf("    <subsys> help\n");

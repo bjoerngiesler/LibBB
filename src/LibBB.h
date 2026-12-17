@@ -11,6 +11,7 @@
 #include "BBRunloop.h"
 #include "BBConfigStorage.h"
 #include "BBFlashStore.h"
+#include "BBCrash.h"
 #include "BBControllers.h"
 #include "BBLowPassFilter.h"
 #include "BBDCMotor.h"

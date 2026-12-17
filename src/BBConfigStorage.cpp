@@ -4,8 +4,10 @@
 #include <EEPROM.h>
 static const size_t MAXSIZE=1024;
 #elif defined(ARDUINO_ARCH_SAMD)
-#include <FlashAsEEPROM.h>
-static const size_t MAXSIZE=EEPROM_EMULATION_SIZE;
+#include "BBFlashStore.h"
+#include <string>
+static const size_t MAXSIZE=BB_STORAGE_SIZE;
+static std::string flashKey(const char* name) { return std::string("cfg.") + name; }
 #elif defined(ARDUINO_ARCH_ESP32)
 #include <nvs_flash.h>
 #include <nvs.h>
@@ -35,9 +37,15 @@ bb::ConfigStorage::HANDLE bb::ConfigStorage::reserveBlock(const char* name, size
 		Serial.println(String("nvs_open() returned ") + err);
 		return RES_CONFIG_INVALID_HANDLE;
 	}
-	Block block = {handle, size, mem};
+	Block block = {handle, size, mem, name};
+#elif defined(ARDUINO_ARCH_SAMD)
+	if(flashKey(name).size() >= FlashStore::KEY_LEN) {
+		Serial.println("Block name too long");
+		return 0;
+	}
+	Block block = {HANDLE(blocks_.size() + 1), size, mem, name};
 #else
-	Block block = {nextHandle_+1, size, mem};
+	Block block = {nextHandle_+1, size, mem, name};
 	nextHandle_ = nextHandle_ + size + 1;
 #endif
 	blocks_.push_back(block);
@@ -72,6 +80,8 @@ bb::Result bb::ConfigStorage::writeBlock(HANDLE handle) {
 			}
 
   			Serial.println("Commited blob.");
+#elif defined(ARDUINO_ARCH_SAMD)
+			if(!FlashStore::store.write(flashKey(block.name).c_str(), block.mem, size)) return RES_CONFIG_INVALID_HANDLE;
 #else
   			for(size_t i=0; i<size; i++) {
   				EEPROM.write(handle+i, block.mem[i]);	
@@ -97,6 +107,8 @@ bb::Result bb::ConfigStorage::readBlock(HANDLE handle) {
 				Serial.println(String("nvs_get_blob() returned ") + err);
 				return RES_CONFIG_INVALID_HANDLE;
 			}
+#elif defined(ARDUINO_ARCH_SAMD)
+			if(FlashStore::store.read(flashKey(block.name).c_str(), block.mem, block.size) < 0) return RES_CONFIG_INVALID_HANDLE;
 #else
   			size_t size = block.size;
   			for(size_t i=0; i<size; i++) {
@@ -118,6 +130,8 @@ bool bb::ConfigStorage::blockIsValid(HANDLE handle) {
 			int8_t i8 = 0;
 			esp_err_t err = nvs_get_i8(handle, "valid", &i8);
 			if(err == ESP_OK && i8 == 1) return true;
+#elif defined(ARDUINO_ARCH_SAMD)
+			if(FlashStore::store.size(flashKey(block.name).c_str()) == int(block.size)) return true;
 #else
   			if(EEPROM.read(handle-1) == 0xba) return true;
 #endif
@@ -156,7 +170,9 @@ bb::Result bb::ConfigStorage::writeAll() {
 }
 
 bb::Result bb::ConfigStorage::commit() {
-#if !defined(ARDUINO_ARCH_ESP32)
+#if defined(ARDUINO_ARCH_SAMD)
+	FlashStore::store.commit();
+#elif !defined(ARDUINO_ARCH_ESP32)
 	EEPROM.commit();
 #endif
 	return RES_OK;

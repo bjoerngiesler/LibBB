@@ -66,6 +66,9 @@ public:
   void setRotationAroundZ(RotationAroundZ rot) { rot_ = rot; }
 
 private:  
+  //! Read one sample, uncalibrated and in sensor axes: rates in deg/s, acceleration in g. The only place that scales
+  //! raw values. Returns false, with the arguments untouched, if the bus read fails.
+  bool readSample(float& p, float& r, float& h, float& x, float& y, float& z);
 
   Madgwick madgwick_;
   bool available_;
@@ -81,6 +84,7 @@ private:
   bool intRunning_ = false;
   unsigned long lastUpdateMicros_ = 0;  // for the filter's time step (see update())
   uint8_t addr_;
+  uint8_t failedReads_ = 0;             // in a row (see update())
   
   RotationAroundZ rot_;
 };

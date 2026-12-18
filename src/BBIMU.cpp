@@ -5,6 +5,15 @@
 #include <vector>
 #include <limits.h>
 
+// Datasheet sensitivities for the ranges set in begin(). Not full scale / 32768: for the gyro that would be 61 mdps,
+// 12.8% too low (which is what Adafruit_LSM6DS::readGyroscope() does, so don't use it).
+static const float GYRO_DPS_PER_LSB = 0.070f;     // +-2000 dps
+static const float ACCEL_G_PER_LSB = 0.000122f;   // +-4 g
+static const uint8_t MAX_FAILED_READS = 10;       // in a row, ~100 ms, then the IMU counts as gone
+static const float MAX_FILTER_STEP = 0.02f;       // s, longer intervals are integrated in several steps
+static const float MAX_FILTER_GAP = 0.5f;         // s, longer pauses (self test) are cut to this
+static const float CALIB_MAX_SPREAD_DPS = 5.0f;   // more than this between samples: the droid was moved
+
 bb::IMUControlInput::IMUControlInput(IMU& imu, IMUControlInput::ProbeType pt, bool inverse): filter_(100.0f, 100.0), imu_(imu) {
   pt_ = pt;
   bias_ = 0;
@@ -48,6 +57,8 @@ bb::IMU::IMU() {
   available_ = false;
   calP_ = calR_ = calH_ = 0.0f;
   calX_ = calY_ = calZ_ = 0.0f;
+  lastP_ = lastR_ = lastH_ = 0.0f;
+  lastX_ = lastY_ = lastZ_ = 0.0f;
   intRunning_ = false;
   rot_ = ROTATE_0;
 }
@@ -88,6 +99,8 @@ bool bb::IMU::begin(uint8_t addr) {
     return false;
   }
 
+  imu_.setAccelRange(LSM6DS_ACCEL_RANGE_4_G);       // the *_PER_LSB constants depend on these
+  imu_.setGyroRange(LSM6DS_GYRO_RANGE_2000_DPS);
   imu_.setAccelDataRate(LSM6DS_RATE_104_HZ);
   imu_.setGyroDataRate(LSM6DS_RATE_104_HZ);
   dataRate_ = 104.0;
@@ -108,6 +121,27 @@ void bb::IMU::printStats(const String& prefix) {
   gyro_->printSensorDetails();
 }
 
+bool bb::IMU::readSample(float& p, float& r, float& h, float& x, float& y, float& z) {
+  uint8_t buf[12];                      // gyro x, y, z, then accel x, y, z; 16 bit, low byte first
+
+  Wire.beginTransmission(addr_);
+  Wire.write((uint8_t)LSM6DS_OUTX_L_G);
+  if(Wire.endTransmission(false) != 0) return false;
+  if(Wire.requestFrom((int)addr_, (int)sizeof(buf)) != sizeof(buf)) return false;
+  for(uint8_t& b: buf) b = Wire.read();
+
+  int16_t raw[6];
+  for(int i=0; i<6; i++) raw[i] = (int16_t)(buf[2*i] | (buf[2*i+1] << 8));
+
+  p = raw[0] * GYRO_DPS_PER_LSB;
+  r = raw[1] * GYRO_DPS_PER_LSB;
+  h = raw[2] * GYRO_DPS_PER_LSB;
+  x = raw[3] * ACCEL_G_PER_LSB;
+  y = raw[4] * ACCEL_G_PER_LSB;
+  z = raw[5] * ACCEL_G_PER_LSB;
+  return true;
+}
+
 bool bb::IMU::update(bool block) {
   if(!available_) return false;
 
@@ -122,21 +156,35 @@ bool bb::IMU::update(bool block) {
     }
   }
   
-  imu_.readGyroscope(lastP_, lastR_, lastH_);
-  imu_.readAcceleration(lastX_, lastY_, lastZ_);
+  float prevP = lastP_, prevR = lastR_, prevH = lastH_;
+
+  // A failed read leaves the last values and the filter alone; the next good one covers the gap (dt below).
+  if(!readSample(lastP_, lastR_, lastH_, lastX_, lastY_, lastZ_)) {
+    if(++failedReads_ >= MAX_FAILED_READS) {
+      Console::console.printfBroadcast("IMU: %d failed reads in a row, giving up!\n", failedReads_);
+      available_ = false;
+    }
+    return false;
+  }
+  failedReads_ = 0;
 
   // The filter integrates the rates over its time step. A fixed 1/dataRate_ lost angle whenever the loop ran late
   // (a 15 ms cycle counted as 9.6 ms): D-O's heading came out 7-26% short in turns. So: the time that really
   // passed since the last update (the gyro reading is the current rate, held over that interval).
+  // Blocking calls in the loop (D-O's SD card check: ~235 ms) are bridged in small steps, with the rate interpolated
+  // between the samples before and after; cutting them short lost up to 20 deg of heading each in a fast turn.
   unsigned long now = micros();
-  if(lastUpdateMicros_ != 0) {
-    float dt = (now - lastUpdateMicros_) / 1e6f;
-    if(dt < 0.001f) dt = 0.001f;
-    if(dt > 0.1f) dt = 0.1f;            // after a long pause (self test, storage): don't extrapolate a stale rate
-    madgwick_.begin(1.0f / dt);         // begin() only sets the time step
-  }
+  float dt = 1.0f / dataRate_;
+  if(lastUpdateMicros_ != 0) dt = constrain((now - lastUpdateMicros_) / 1e6f, 0.001f, MAX_FILTER_GAP);
   lastUpdateMicros_ = now;
-  madgwick_.updateIMU(lastP_+calP_, lastR_+calR_, lastH_+calH_, lastX_, lastY_, lastZ_);
+
+  int steps = (int)ceilf(dt / MAX_FILTER_STEP);
+  madgwick_.begin(steps / dt);          // begin() only sets the time step
+  for(int i=1; i<=steps; i++) {
+    float f = float(i) / steps;         // 1 for the last (usually only) step: the current rate
+    madgwick_.updateIMU(prevP + f*(lastP_-prevP) + calP_, prevR + f*(lastR_-prevR) + calR_, prevH + f*(lastH_-prevH) + calH_,
+                        lastX_, lastY_, lastZ_);
+  }
 
   return true;
 }
@@ -228,32 +276,47 @@ bool bb::IMU::getGravCorrectedAccel(float& ax, float& ay, float& az) {
 bool bb::IMU::calibrate(ConsoleStream *stream, int milliseconds, int step) {
   if(!available_) return false;
 
-  double avgTemp = 0.0, avgR = 0.0, avgP = 0.0, avgH = 0.0, avgX = 0.0, avgY = 0.0, avgZ = 0.0;
-  int count = 0;
+  double avgR = 0.0, avgP = 0.0, avgH = 0.0, avgX = 0.0, avgY = 0.0, avgZ = 0.0;
+  float minRate[3] = {1e9f, 1e9f, 1e9f}, maxRate[3] = {-1e9f, -1e9f, -1e9f};
+  int count = 0, failed = 0;
 
-  sensors_event_t t;
-
-  for(int ms = milliseconds; ms>0; ms -= step, count++) {
-    float r, p, h, x, y, z;
-    if(imu_.gyroscopeAvailable()) imu_.readGyroscope(p, r, h);
-    if(imu_.accelerationAvailable()) imu_.readAcceleration(x, y, z);
-
-    temp_->getEvent(&t);
-
-    avgTemp += t.temperature;
-    avgP += p; avgR += r; avgH += h;
-    avgX += x; avgY += y; avgZ += z;
-
+  for(int ms = milliseconds; ms>0; ms -= step) {
+    float rate[3], x, y, z;             // rate: pitch, roll, heading
+    if(readSample(rate[0], rate[1], rate[2], x, y, z)) {
+      avgP += rate[0]; avgR += rate[1]; avgH += rate[2];
+      avgX += x; avgY += y; avgZ += z;
+      for(int i=0; i<3; i++) {
+        if(rate[i] < minRate[i]) minRate[i] = rate[i];
+        if(rate[i] > maxRate[i]) maxRate[i] = rate[i];
+      }
+      count++;
+    } else {
+      failed++;
+    }
     delay(step);
   }
-  
-  avgTemp /= count;
+
+  if(count == 0 || failed > count) {
+    Console::console.printfBroadcast("IMU calibration failed: %d of %d reads failed\n", failed, count+failed);
+    return false;                       // keeps the previous calibration
+  }
+
   avgP /= count; avgR /= count; avgH /= count;
   avgX /= count; avgY /= count; avgZ /= count;
   avgZ -= 1.0;
 
+  float spread = 0.0f;
+  for(int i=0; i<3; i++) if(maxRate[i] - minRate[i] > spread) spread = maxRate[i] - minRate[i];
+  if(spread > CALIB_MAX_SPREAD_DPS) {
+    Console::console.printfBroadcast("IMU moved during calibration (rates vary by %.1f deg/s), heading may drift\n", spread);
+  }
+
+  sensors_event_t t;
+  temp_->getEvent(&t);
+  float temp = t.temperature;
+
   if(stream) {
-    stream->printf("Calib finished (%d cycles, avg temp %f°C)\n", count, avgTemp);
+    stream->printf("Calib finished (%d cycles, temp %.1f°C, rates vary by %.2f deg/s)\n", count, temp, spread);
     stream->printf("P=%.6f R=%.6f H=%.6f X=%.6f Y=%.6f Z=%.6f\n", avgP, avgR, avgH, avgX, avgY, avgZ);
   }
 

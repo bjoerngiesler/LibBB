@@ -287,7 +287,16 @@ bb::Result bb::Console::handleConsoleCommand(const std::vector<String>& words, C
 #if defined(BB_HAVE_BBREMOTES)
 	else if(words[0] == "params") {
 		if(words.size() != 1) return RES_CMD_INVALID_ARGUMENT_COUNT;
-		stream->printf("%s", bb::rmt::ParameterRegistry::global().toString().c_str());
+		// line by line: the whole list in one string (toString()) doesn't fit into a SAMD21's RAM
+		bb::rmt::ParameterRegistry& reg = bb::rmt::ParameterRegistry::global();
+		for(uint8_t i=0; i<reg.numGroups(); i++) {
+			bb::rmt::ParameterGroup* g = reg.groupAt(i);
+			stream->printf("%s:\n", g->name().c_str());
+			for(uint8_t j=0; j<g->numParameters(); j++) {
+				bb::rmt::Parameter* p = g->parameterAt(j);
+				stream->printf("\t%s = %s\n", p->name().c_str(), p->description().c_str());
+			}
+		}
 		return RES_OK;
 	}
 

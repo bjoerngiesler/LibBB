@@ -34,6 +34,23 @@ public:
 
 	uint64_t millisSinceStart();
 
+	//! Timing over the last complete window of TIMING_WINDOW_US, in microseconds. All 0 until the first one is over.
+	struct TimingStats {
+		unsigned long count = 0;             // cycles in the window
+		float mean = 0, stddev = 0;
+		unsigned long min = 0, max = 0;
+	};
+	static const unsigned long TIMING_WINDOW_US = 1000000;
+
+	//! The whole cycle's work, without the wait until the next one
+	TimingStats cycleTiming() const { return cycleTiming_.stats(); }
+	//! The step() of one subsystem, in the order of SubsystemManager::subsystems()
+	TimingStats subsystemTiming(size_t index) const { return index < subsystemTiming_.size() ? subsystemTiming_[index].stats() : TimingStats(); }
+	//! Cycles over cycleTimeMicros() in the last window; excused ones (excuseOverrun()) are counted separately
+	unsigned long overruns() const { return overruns_; }
+	unsigned long excusedOverruns() const { return excusedOverruns_; }
+	void printTiming(ConsoleStream* stream);
+
 
 	// Schedule a timed callback (oneshot or recurring). Please note that this is currently only working within
 	// the runloop granularity. E.g. if you're running a runloop with a cycle time of 10,000us or 10ms, timed
@@ -51,6 +68,28 @@ public:
 
 protected:
 	void runStreams();
+
+	//! Sums over the running window, and those of the last complete one. Fixed size, nothing is allocated per cycle.
+	class TimingSection {
+	public:
+		void add(unsigned long us);
+		void closeWindow() { done_ = running_; running_ = Sums(); }
+		unsigned long last() const { return last_; }
+		TimingStats stats() const;
+	protected:
+		struct Sums {
+			uint64_t sumSq = 0;
+			uint32_t sum = 0, count = 0, min = 0, max = 0;
+		} running_, done_;
+		uint32_t last_ = 0;
+	};
+	void updateTiming(unsigned long looptime);
+
+	TimingSection cycleTiming_;
+	std::vector<TimingSection> subsystemTiming_;
+	unsigned long windowStart_ = 0;
+	unsigned long overruns_ = 0, excusedOverruns_ = 0;               // last complete window
+	unsigned long overrunsRunning_ = 0, excusedOverrunsRunning_ = 0;
 
 	struct TimedCallback {
 		uint64_t triggerMS, deltaMS;

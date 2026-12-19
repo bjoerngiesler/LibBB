@@ -9,7 +9,8 @@
 // 12.8% too low (which is what Adafruit_LSM6DS::readGyroscope() does, so don't use it).
 static const float GYRO_DPS_PER_LSB = 0.070f;     // +-2000 dps
 static const float ACCEL_G_PER_LSB = 0.000122f;   // +-4 g
-static const uint8_t MAX_FAILED_READS = 10;       // in a row, ~100 ms, then the IMU counts as gone
+static const uint8_t MAX_FAILED_READS = 10;       // in a row, ~100 ms, then the IMU counts as gone until it answers again
+static const uint8_t RESET_FAILED_READS = 3;      // in a row, then the I2C bus is reset
 static const float MAX_FILTER_STEP = 0.02f;       // s, longer intervals are integrated in several steps
 static const float MAX_FILTER_GAP = 0.5f;         // s, longer pauses (self test) are cut to this
 static const float CALIB_MAX_SPREAD_DPS = 5.0f;   // more than this between samples: the droid was moved
@@ -99,15 +100,39 @@ bool bb::IMU::begin(uint8_t addr) {
     return false;
   }
 
-  imu_.setAccelRange(LSM6DS_ACCEL_RANGE_4_G);       // the *_PER_LSB constants depend on these
-  imu_.setGyroRange(LSM6DS_GYRO_RANGE_2000_DPS);
-  imu_.setAccelDataRate(LSM6DS_RATE_104_HZ);
-  imu_.setGyroDataRate(LSM6DS_RATE_104_HZ);
+  configure();
   dataRate_ = 104.0;
   Runloop::runloop.setCycleTimeMicros(1000000/dataRate_);
   madgwick_.begin(dataRate_);
 
   available_ = true;
+  started_ = true;
+  return true;
+}
+
+void bb::IMU::configure() {
+  imu_.setAccelRange(LSM6DS_ACCEL_RANGE_4_G);       // the *_PER_LSB constants depend on these
+  imu_.setGyroRange(LSM6DS_GYRO_RANGE_2000_DPS);
+  imu_.setAccelDataRate(LSM6DS_RATE_104_HZ);
+  imu_.setGyroDataRate(LSM6DS_RATE_104_HZ);
+}
+
+bool bb::IMU::retry() {
+  if(!started_ || millis() - lastRetryMs_ < RETRY_MS) return false;
+  lastRetryMs_ = millis();
+
+  float p, r, h, x, y, z;
+  if(!readSample(p, r, h, x, y, z)) {
+    resetBus();
+    return false;
+  }
+
+  configure();                          // in case it lost power; this sample isn't used
+  if(isnan(madgwick_.getPitch()) || isnan(madgwick_.getRoll()) || isnan(madgwick_.getYaw())) madgwick_ = Madgwick();
+  failedReads_ = 0;
+  lastUpdateMicros_ = 0;                // the filter goes on from its last angles, without bridging the gap
+  available_ = true;
+  Console::console.printfBroadcast("IMU: back after %lu ms\n", millis() - lostMs_);
   return true;
 }
 
@@ -126,8 +151,11 @@ bool bb::IMU::readSample(float& p, float& r, float& h, float& x, float& y, float
 
   Wire.beginTransmission(addr_);
   Wire.write((uint8_t)LSM6DS_OUTX_L_G);
-  if(Wire.endTransmission(false) != 0) return false;
-  if(Wire.requestFrom((int)addr_, (int)sizeof(buf)) != sizeof(buf)) return false;
+  readError_ = READ_NO_ANSWER;
+  if(Wire.endTransmission(false) != 0) { failedReadsTotal_++; return false; }
+  readError_ = READ_SHORT;
+  if(Wire.requestFrom((int)addr_, (int)sizeof(buf)) != sizeof(buf)) { failedReadsTotal_++; return false; }
+  readError_ = READ_OK;
   for(uint8_t& b: buf) b = Wire.read();
 
   int16_t raw[6];
@@ -142,8 +170,46 @@ bool bb::IMU::readSample(float& p, float& r, float& h, float& x, float& y, float
   return true;
 }
 
+// The SAMD core refuses every transfer at once while it takes the bus for busy, for example after a missed stop
+// condition: the IMU isn't even asked, and nothing ends that. Likewise a chip that was interrupted in the middle of a
+// byte can hold SDA low until it gets the missing clock pulses. So: up to 9 pulses, a stop, and start the bus again.
+void bb::IMU::resetBus() {
+#if defined(ARDUINO_ARCH_SAMD)
+  bool busy = PERIPH_WIRE.isBusBusyWIRE();
+  Wire.end();
+  pinMode(PIN_WIRE_SCL, INPUT_PULLUP);
+  pinMode(PIN_WIRE_SDA, INPUT_PULLUP);
+  delayMicroseconds(5);
+  bool sdaLow = digitalRead(PIN_WIRE_SDA) == LOW, sclLow = digitalRead(PIN_WIRE_SCL) == LOW;
+  // Open drain by hand: low = output, high = input with pull-up. digitalWrite() goes first, so it never drives high.
+  for(int i=0; i<9 && digitalRead(PIN_WIRE_SDA) == LOW; i++) {
+    digitalWrite(PIN_WIRE_SCL, LOW); pinMode(PIN_WIRE_SCL, OUTPUT);
+    delayMicroseconds(5);
+    pinMode(PIN_WIRE_SCL, INPUT_PULLUP);
+    delayMicroseconds(5);
+  }
+  digitalWrite(PIN_WIRE_SDA, LOW); pinMode(PIN_WIRE_SDA, OUTPUT);   // stop: SDA rises while SCL is high
+  delayMicroseconds(5);
+  pinMode(PIN_WIRE_SDA, INPUT_PULLUP);
+  delayMicroseconds(5);
+  Wire.begin();
+  Wire.setClock(busClock_);
+
+  busResets_++;
+  if(lastResetLogMs_ == 0 || millis() - lastResetLogMs_ > 1000) {
+    lastResetLogMs_ = millis();
+    Console::console.printfBroadcast("IMU: read failed (%s%s%s%s), I2C bus reset (%lu so far)\n",
+      readError_ == READ_SHORT ? "no data" : "no answer", busy ? ", bus busy" : "", sdaLow ? ", SDA low" : "",
+      sclLow ? ", SCL low" : "", busResets_);
+  }
+#endif
+}
+
 bool bb::IMU::update(bool block) {
-  if(!available_) return false;
+  if(!available_) {
+    retry();
+    return false;                       // samples again from the next cycle
+  }
 
   int timeout = 3;
   if(block == true) {
@@ -160,9 +226,12 @@ bool bb::IMU::update(bool block) {
 
   // A failed read leaves the last values and the filter alone; the next good one covers the gap (dt below).
   if(!readSample(lastP_, lastR_, lastH_, lastX_, lastY_, lastZ_)) {
-    if(++failedReads_ >= MAX_FAILED_READS) {
-      Console::console.printfBroadcast("IMU: %d failed reads in a row, giving up!\n", failedReads_);
+    if(++failedReads_ % RESET_FAILED_READS == 0) resetBus();
+    if(failedReads_ >= MAX_FAILED_READS) {
+      dropouts_++;
+      Console::console.printfBroadcast("IMU: %d failed reads in a row, trying again every %lu ms\n", failedReads_, RETRY_MS);
       available_ = false;
+      lostMs_ = lastRetryMs_ = millis();
     }
     return false;
   }
@@ -210,6 +279,7 @@ bool bb::IMU::getFilteredPRH(float &p, float &r, float &h) {
   if(isnan(p) || isnan(r) || isnan(h)) {
     Console::console.printfBroadcast("IMU returns NAN!!!\n");
     available_ = false;
+    lostMs_ = lastRetryMs_ = millis();
     p = 0; r = 0; h = 0;
   }
 

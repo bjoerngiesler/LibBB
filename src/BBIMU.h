@@ -44,6 +44,12 @@ public:
 
   bool begin(uint8_t addr);
   bool available() { return available_; }
+  //! The I2C clock to set again after a bus reset, if it isn't the Arduino default of 100 kHz (SAMD only)
+  void setBusClock(uint32_t hz) { busClock_ = hz; }
+  //! Since the start: failed reads, bus resets because of them, and dropouts (available() went false)
+  unsigned long failedReadsTotal() { return failedReadsTotal_; }
+  unsigned long busResets() { return busResets_; }
+  unsigned long dropouts() { return dropouts_; }
   bool calibrate(ConsoleStream *stream=NULL, int milliseconds = 2000, int step = 10);
 
   bool getGyroMeasurement(float& dp, float& dr, float& dh, bool calibrated=true);
@@ -51,6 +57,8 @@ public:
   bool getGravCorrectedAccel(float& ax, float& ay, float& az);
   float dataRate() { return dataRate_; }
 
+  //! Read a sample and update the filter; call it every cycle. Also while !available(): after a dropout it looks for
+  //! the IMU every RETRY_MS, and available() becomes true again once it answers.
   virtual bool update(bool block=false);
   bool getFilteredPRH(float& p, float& r, float& h);
 
@@ -70,6 +78,12 @@ private:
   //! raw values. Returns false, with the arguments untouched, if the bus read fails.
   bool readSample(float& p, float& r, float& h, float& x, float& y, float& z);
 
+  void configure();                     // ranges and data rates
+  bool retry();                         // after a dropout, see update()
+  void resetBus();                      // frees a stuck I2C bus, logs why the read failed (SAMD only)
+
+  static constexpr unsigned long RETRY_MS = 100;
+
   Madgwick madgwick_;
   bool available_;
   Adafruit_ISM330DHCX imu_;
@@ -85,6 +99,11 @@ private:
   unsigned long lastUpdateMicros_ = 0;  // for the filter's time step (see update())
   uint8_t addr_;
   uint8_t failedReads_ = 0;             // in a row (see update())
+  bool started_ = false;                // begin() succeeded once
+  unsigned long lostMs_ = 0, lastRetryMs_ = 0;
+  enum ReadError { READ_OK, READ_NO_ANSWER, READ_SHORT } readError_ = READ_OK; // why the last read failed
+  uint32_t busClock_ = 100000;
+  unsigned long failedReadsTotal_ = 0, busResets_ = 0, dropouts_ = 0, lastResetLogMs_ = 0;
   
   RotationAroundZ rot_;
 };

@@ -23,6 +23,7 @@ BLA::Matrix<3,3> bb::eulerToRot(float p, float r, float h) {
   return Az*Ay*Ax;
 }
 
+// The inverse of eulerToRot(): p is the rotation around x, r the one around y. (Until 2026-12-20 the two came back swapped.)
 void bb::rotToEuler(const BLA::Matrix<3, 3>& A, float &p, float &r, float &h) {
   if(!EPSILON(fabs(A(2, 0))-1.0)) {
     float p1 = -asin(A(2, 0));
@@ -36,30 +37,28 @@ void bb::rotToEuler(const BLA::Matrix<3, 3>& A, float &p, float &r, float &h) {
     (void) r2;
     (void) h2;
 
-    r = RAD_TO_DEG*r1; p = RAD_TO_DEG*p1; h = RAD_TO_DEG*h1;
+    p = RAD_TO_DEG*r1; r = RAD_TO_DEG*p1; h = RAD_TO_DEG*h1;   // p1 is the angle around y, r1 the one around x
   } else {
     h = 0;
     if(EPSILON(fabs(A(2,0))+1)) {
-      p = RAD_TO_DEG*M_PI_2;
-      r = RAD_TO_DEG*atan2(A(0,1), A(0,2));
+      r = RAD_TO_DEG*M_PI_2;
+      p = RAD_TO_DEG*atan2(A(0,1), A(0,2));
     } else {
-      p = RAD_TO_DEG*-M_PI_2;
-      r = RAD_TO_DEG*atan2(-A(0,1), -A(0,2));
+      r = RAD_TO_DEG*-M_PI_2;
+      p = RAD_TO_DEG*atan2(-A(0,1), -A(0,2));
     }
   }
 }
 
 void bb::transformRotation(float pIn, float rIn, float hIn, float pXf, float rXf, float hXf,
-                           float& rOut, float& pOut, float& hOut, bool inverse) {
+                           float& pOut, float& rOut, float& hOut, bool inverse) {
   BLA::Matrix<3,3> A, B, C;
 
   A = eulerToRot(pIn, rIn, hIn);
   B = eulerToRot(pXf, rXf, hXf);
   if(inverse) B = BLA::Inverse(B);
   C = B*A;
-  float r, p, h;
-  rotToEuler(C, r, p, h);
-  rOut = r; pOut = p; hOut = h;
+  rotToEuler(C, pOut, rOut, hOut);
 }
 
 void bb::transformVector(float xIn, float yIn, float zIn, float pXf, float rXf, float hXf,

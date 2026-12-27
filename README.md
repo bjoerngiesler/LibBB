@@ -75,3 +75,34 @@ void setup() {
 
 void loop() {}
 ```
+
+## Generic servos
+
+`BBServoAxis.h` defines a servo interface that doesn't depend on the kind of servo. A `ServoFactory` owns the
+hardware (a serial bus, a PWM chip, the simulation) and creates `ServoAxis` objects for it:
+
+| Factory | Header | Servos |
+|---|---|---|
+| `FeetechServoFactory` | `BBFeetechServos.h` | Feetech / WaveShare serial bus servos: STS family (ST3215, ST3215-HS) and SCS family (SC09), also mixed on one bus |
+| `PWMServoFactory` | `BBPWMServos.h` | hobby servos on a PCA9685 (`PCA9685ServoOutputWire`) or on ESP32 pins (`ESP32LEDCServoOutput`) |
+| `SimServoFactory` | `BBSimServos.h` | simulated servos with a configurable set of capabilities, for tests |
+
+All values are joint degrees (after offset, inversion and reduction), deg/s and deg/s². Setters don't block:
+the factory's `step()`, called once per control cycle, writes what changed in one batch and reads the status of
+all servos. `caps()` tells what a servo can do; what it can't do in hardware it gets in software where that is
+possible (speed and acceleration limits for PWM and SC servos), otherwise the getter returns NaN.
+`ServoSubsystem` (`BBServoSubsystem.h`) steps several factories in the runloop and adds the console commands
+`servo list | info | goal | torque | limit`.
+
+```cpp
+SerialServoBusPort port(Serial1, 1000000);
+FeetechServoFactory bus(port);
+ServoAxis* knee = bus.createSTS(3);
+knee->setRange(-60, 60);
+bus.begin();
+knee->setGoal(30, 180, 1000);   // 30 deg at up to 180 deg/s and 1000 deg/s^2
+bus.step();                     // in every control cycle
+float now = knee->present(), load = knee->load();
+```
+
+The older `Servos` subsystem (`BBServos.h`, Dynamixel only) is unchanged.

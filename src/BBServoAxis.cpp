@@ -202,6 +202,16 @@ ServoAxis* ServoFactory::servoWithID(uint8_t id) {
   return nullptr;
 }
 
+bool ServoFactory::removeServo(uint8_t id) {
+  for(size_t i = 0; i < servos_.size(); i++) {
+    if(servos_[i]->id() != id) continue;
+    delete servos_[i];
+    servos_.erase(servos_.begin() + i);
+    return true;
+  }
+  return false;
+}
+
 ServoAxis* ServoFactory::addServo(ServoAxis* s) {
   if(s == nullptr) return nullptr;
   if(servoWithID(s->id()) != nullptr) { delete s; return nullptr; }
@@ -210,6 +220,7 @@ ServoAxis* ServoFactory::addServo(ServoAxis* s) {
 }
 
 Result ServoFactory::step() {
+  if(paused()) { haveStep_ = false; return RES_SUBSYS_WRONG_MODE; }
   unsigned long now = micros();
   float dt = 0;
   if(haveStep_) dt = (now - lastStepUs_) / 1e6f;
@@ -220,6 +231,7 @@ Result ServoFactory::step() {
 }
 
 Result ServoFactory::step(float dt) {
+  if(paused()) return RES_SUBSYS_WRONG_MODE;
   if(dt < 0) dt = 0;
   for(ServoAxis* s: servos_) s->stepTrajectory(dt);
   return stepHardware(dt);

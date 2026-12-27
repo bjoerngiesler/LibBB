@@ -105,4 +105,11 @@ bus.step();                     // in every control cycle
 float now = knee->present(), load = knee->load();
 ```
 
+Buses that support it also offer setup functions (`BBServoBusSetup.h`, through `factory.setup()`): scan at all baud
+rates, change a servo's ID or baud rate, store its centre, angle limits, raw registers. They block and write servo
+EEPROM, so they only work between `beginSetup()` and `endSetup()`, which pause the factory's normal `step()`.
+`ServoSubsystem` offers them as console commands (`servo buses | setup | scan | setid | setbaud | ...`) once the
+droid allows it with `setSetupAllowedCallback()`, e.g. only with the drive off. The utility
+`BBDroids/Utilities/ServoTool` uses the same functions on a serial console.
+
 The older `Servos` subsystem (`BBServos.h`, Dynamixel only) is unchanged.

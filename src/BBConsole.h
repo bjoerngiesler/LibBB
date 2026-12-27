@@ -56,11 +56,10 @@ public:
 };
 
 #if defined(ARDUINO_ARCH_ESP32)
-#if CONFIG_IDF_TARGET_ESP32S2
-#define HWSERIAL_CLASS USBCDC
-#else
-#define HWSERIAL_CLASS HWCDC
-#endif
+// Serial is HWCDC (native USB with "CDC on boot"), USBCDC (S2) or HardwareSerial (UART: classic ESP32,
+// S3 boards without CDC on boot), depending on the board: take its type from Serial itself.
+#include <type_traits>
+#define HWSERIAL_CLASS std::remove_reference<decltype(Serial)>::type
 #else // !defined(ARDUINO_ARCH_ESP32)
 #if defined(USE_TINYUSB)
 #define HWSERIAL_CLASS Adafruit_USBD_CDC

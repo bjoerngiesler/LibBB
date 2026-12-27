@@ -20,6 +20,9 @@ public:
   virtual unsigned long micros() = 0;  // clock for reply timeouts
   // Microseconds per byte on the wire (10 bits per byte).
   virtual unsigned int byteTimeUs() const = 0;
+  // Bus speed. setBaud() is only used by the setup functions (scan, changing a servo's baud rate).
+  virtual unsigned long baud() const = 0;
+  virtual bool setBaud(unsigned long baud) = 0;
 };
 
 }
@@ -41,10 +44,14 @@ public:
   int read() override { return ser_.read(); }
   unsigned long micros() override { return ::micros(); }
   unsigned int byteTimeUs() const override { return byteTimeUs_; }
+  unsigned long baud() const override { return baud_; }
+  // ESP32: updateBaudRate(), pins stay. Elsewhere end() + begin(baud) with the default pins.
+  bool setBaud(unsigned long baud) override;
 protected:
   HardwareSerial& ser_;
   int dirPin_;
   bool echo_;
+  unsigned long baud_;
   unsigned int byteTimeUs_;
 };
 

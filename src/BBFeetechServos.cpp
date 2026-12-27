@@ -104,7 +104,7 @@ bool FeetechServo::decodeStatus(const uint8_t* d, int len, uint32_t nowMs) {
 // ---------------------------------------------------------------- FeetechServoFactory
 
 FeetechServoFactory::FeetechServoFactory(ServoBusPort& port):
-  port_(port), pending_(false), replyTimeoutUs_(2000), lastBusUs_(0) {
+  port_(port), pending_(false), inSetup_(false), operatingBaud_(0), replyTimeoutUs_(2000), lastBusUs_(0) {
 #if defined(ARDUINO_ARCH_ESP32)
   async_ = true;
 #else
@@ -175,20 +175,20 @@ int FeetechServoFactory::receiveReply(uint8_t id, uint8_t* data, uint8_t len, un
   return -1;
 }
 
-bool FeetechServoFactory::ping(uint8_t id) {
+bool FeetechServoFactory::busPing(uint8_t id) {
   port_.discardInput();
   sendPacket(id, INST_PING, nullptr, 0);
   return receiveReply(id, nullptr, 0, replyTimeFor(6)) >= 0;
 }
 
-bool FeetechServoFactory::readRegisters(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len) {
+bool FeetechServoFactory::busRead(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len) {
   uint8_t p[2] = {addr, len};
   port_.discardInput();
   sendPacket(id, INST_READ, p, 2);
   return receiveReply(id, data, len, replyTimeFor(len + 6)) >= 0;
 }
 
-bool FeetechServoFactory::writeRegisters(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len) {
+bool FeetechServoFactory::busWrite(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len) {
   uint8_t p[32];
   if(len > sizeof(p) - 1) return false;
   p[0] = addr;
@@ -199,13 +199,13 @@ bool FeetechServoFactory::writeRegisters(uint8_t id, uint8_t addr, const uint8_t
   return receiveReply(id, nullptr, 0, replyTimeFor(6)) >= 0;
 }
 
-bool FeetechServoFactory::changeID(uint8_t oldID, uint8_t newID, FeetechFamily fam) {
-  if(newID >= ID_BROADCAST) return false;
+bool FeetechServoFactory::writeEEPROM(uint8_t id, FeetechFamily fam, uint8_t addr, const uint8_t* data, uint8_t len) {
   uint8_t lockReg = fam == FEETECH_STS ? REG_STS_LOCK : REG_SCS_LOCK;
   uint8_t zero = 0, one = 1;
-  if(!writeRegisters(oldID, lockReg, &zero, 1)) return false;
-  if(!writeRegisters(oldID, REG_ID, &newID, 1)) return false;
-  return writeRegisters(newID, lockReg, &one, 1);
+  if(!busWrite(id, lockReg, &zero, 1)) return false;
+  bool ok = busWrite(id, addr, data, len);
+  busWrite(id, lockReg, &one, 1);
+  return ok;
 }
 
 Result FeetechServoFactory::begin() {
@@ -214,10 +214,10 @@ Result FeetechServoFactory::begin() {
   for(ServoAxis* a: servos_) {
     FeetechServo* s = static_cast<FeetechServo*>(a);
     uint8_t d[16];
-    if(!ping(s->id_)) { s->markRead(false, nowMs); all = false; continue; }
-    if(readRegisters(s->id_, REG_MODEL, d, 2)) s->model_ = s->word(d);
+    if(!busPing(s->id_)) { s->markRead(false, nowMs); all = false; continue; }
+    if(busRead(s->id_, REG_MODEL, d, 2)) s->model_ = s->word(d);
     uint8_t len = statusLen(s->family_);
-    if(!readRegisters(s->id_, REG_STATUS, d, len) || !s->decodeStatus(d, len, nowMs)) { s->markRead(false, nowMs); all = false; }
+    if(!busRead(s->id_, REG_STATUS, d, len) || !s->decodeStatus(d, len, nowMs)) { s->markRead(false, nowMs); all = false; }
   }
   return all ? RES_OK : RES_SUBSYS_HW_DEPENDENCY_MISSING;
 }
@@ -226,15 +226,15 @@ bool FeetechServoFactory::writeSettings(FeetechServo* s) {
   bool ok = true;
   if(s->modeDirty_ && s->family_ == FEETECH_STS) {
     uint8_t m = s->mode_ == SERVO_MODE_VELOCITY ? 1 : 0;
-    if(writeRegisters(s->id_, REG_MODE, &m, 1)) s->modeDirty_ = false; else ok = false;
+    if(busWrite(s->id_, REG_MODE, &m, 1)) s->modeDirty_ = false; else ok = false;
   } else s->modeDirty_ = false;
   if(s->torqueLimitDirty_ && s->family_ == FEETECH_STS) {
     uint8_t d[2]; s->putWord(d, (uint16_t)lroundf(s->torqueLimit_ * 1000));
-    if(writeRegisters(s->id_, REG_TORQUE_LIMIT, d, 2)) s->torqueLimitDirty_ = false; else ok = false;
+    if(busWrite(s->id_, REG_TORQUE_LIMIT, d, 2)) s->torqueLimitDirty_ = false; else ok = false;
   } else s->torqueLimitDirty_ = false;
   if(s->torqueDirty_) {
     uint8_t t = s->torque_ ? 1 : 0;
-    if(writeRegisters(s->id_, REG_TORQUE, &t, 1)) s->torqueDirty_ = false; else ok = false;
+    if(busWrite(s->id_, REG_TORQUE, &t, 1)) s->torqueDirty_ = false; else ok = false;
   }
   s->markWrite(ok);
   return ok;
@@ -362,14 +362,196 @@ Result FeetechServoFactory::stepHardware(float dt) {
   return RES_OK;
 }
 
+// ---------------------------------------------------------------- setup
+
+namespace {
+struct FeetechModel { int number; FeetechFamily family; const char* name; };
+// Model numbers as the servos report them (STS read little endian, SCS big endian). From LeRobot's
+// tables; add more as they turn up. Unknown models count as STS.
+const FeetechModel FEETECH_MODELS[] = {
+  {777, FEETECH_STS, "STS3215/ST3215"},
+  {2825, FEETECH_STS, "STS3250"},
+  {1284, FEETECH_SCS, "SCS0009/SC09"},
+};
+struct FeetechBaud { unsigned long baud; uint8_t code; };
+const FeetechBaud FEETECH_BAUDS[] = {
+  {1000000, 0}, {500000, 1}, {250000, 2}, {128000, 3}, {115200, 4}, {76800, 5}, {57600, 6}, {38400, 7}
+};
+const uint8_t REG_BAUD = 6, REG_MIN_ANGLE = 9;
+}
+
+const std::vector<unsigned long>& FeetechServoFactory::supportedBauds() const {
+  static std::vector<unsigned long> bauds;
+  if(bauds.empty()) for(const FeetechBaud& b: FEETECH_BAUDS) bauds.push_back(b.baud);
+  return bauds;
+}
+
+Result FeetechServoFactory::beginSetup() {
+  if(inSetup_) return RES_OK;
+  if(pending_) {   // let the outstanding read finish, so it doesn't collide with setup traffic
+    collectStatus(FEETECH_STS);
+    collectStatus(FEETECH_SCS);
+    pending_ = false;
+  }
+  operatingBaud_ = port_.baud();
+  inSetup_ = true;
+  return RES_OK;
+}
+
+Result FeetechServoFactory::endSetup() {
+  if(!inSetup_) return RES_OK;
+  if(port_.baud() != operatingBaud_) port_.setBaud(operatingBaud_);
+  port_.discardInput();
+  inSetup_ = false;
+  haveStep_ = false;
+  // Start from a fresh reading: a servo may have been moved, re-centred or replaced meanwhile.
+  for(ServoAxis* a: servos_) {
+    FeetechServo* s = static_cast<FeetechServo*>(a);
+    s->haveMeasured_ = false;
+    s->trajInit_ = false;
+    s->goalDirty_ = false;
+    s->profileDirty_ = true;
+  }
+  return RES_OK;
+}
+
+Result FeetechServoFactory::setBusBaud(unsigned long baud) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  for(const FeetechBaud& b: FEETECH_BAUDS) {
+    if(b.baud == baud) return port_.setBaud(baud) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+  }
+  return RES_CMD_INVALID_ARGUMENT;
+}
+
+bool FeetechServoFactory::identify(uint8_t id, FeetechFamily& fam, int& model, const char*& name, bool& guessed) {
+  uint8_t d[2];
+  if(!busRead(id, REG_MODEL, d, 2)) return false;
+  int le = d[0] | (d[1] << 8), be = (d[0] << 8) | d[1];
+  for(const FeetechModel& m: FEETECH_MODELS) {
+    int n = m.family == FEETECH_STS ? le : be;
+    if(n == m.number) { fam = m.family; model = n; name = m.name; guessed = false; return true; }
+  }
+  fam = FEETECH_STS; model = le; name = "unknown"; guessed = true;
+  return true;
+}
+
+Result FeetechServoFactory::scan(std::vector<ServoBusFound>& found, const std::vector<unsigned long>& bauds,
+                                 uint8_t first, uint8_t last, std::function<void(unsigned long)> progress) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  const std::vector<unsigned long>& list = bauds.empty() ? supportedBauds() : bauds;
+  unsigned long before = port_.baud();
+  if(last >= ID_BROADCAST) last = ID_BROADCAST - 1;
+  for(unsigned long baud: list) {
+    if(setBusBaud(baud) != RES_OK) continue;
+    if(progress) progress(baud);
+    for(int id = first; id <= last; id++) {
+      if(!busPing((uint8_t)id)) continue;
+      ServoBusFound f;
+      f.id = (uint8_t)id; f.baud = baud; f.model = -1; f.family = FEETECH_STS; f.familyGuessed = true; f.modelName = "?";
+      FeetechFamily fam; int model; const char* name; bool guessed;
+      if(identify((uint8_t)id, fam, model, name, guessed)) {
+        f.model = model; f.family = fam; f.familyGuessed = guessed; f.modelName = name;
+      }
+      found.push_back(f);
+    }
+  }
+  port_.setBaud(before);
+  return RES_OK;
+}
+
+Result FeetechServoFactory::setServoID(uint8_t oldID, uint8_t newID) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  if(newID >= ID_BROADCAST || oldID >= ID_BROADCAST) return RES_CMD_INVALID_ARGUMENT;
+  if(oldID == newID) return RES_OK;
+  if(!busPing(oldID)) return RES_COMMON_NOT_IN_LIST;
+  if(busPing(newID)) return RES_COMMON_DUPLICATE_IN_LIST;
+  FeetechFamily fam; int model; const char* name; bool guessed;
+  if(!identify(oldID, fam, model, name, guessed)) return RES_SUBSYS_COMM_ERROR;
+  uint8_t lockReg = fam == FEETECH_STS ? REG_STS_LOCK : REG_SCS_LOCK;
+  uint8_t zero = 0, one = 1;
+  if(!busWrite(oldID, lockReg, &zero, 1)) return RES_SUBSYS_COMM_ERROR;
+  busWrite(oldID, REG_ID, &newID, 1);   // the reply may already come from newID
+  busWrite(newID, lockReg, &one, 1);
+  return busPing(newID) && !busPing(oldID) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
+Result FeetechServoFactory::setServoBaud(uint8_t id, unsigned long baud) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  int code = -1;
+  for(const FeetechBaud& b: FEETECH_BAUDS) if(b.baud == baud) code = b.code;
+  if(code < 0) return RES_CMD_INVALID_ARGUMENT;
+  if(!busPing(id)) return RES_COMMON_NOT_IN_LIST;
+  FeetechFamily fam; int model; const char* name; bool guessed;
+  if(!identify(id, fam, model, name, guessed)) return RES_SUBSYS_COMM_ERROR;
+  uint8_t lockReg = fam == FEETECH_STS ? REG_STS_LOCK : REG_SCS_LOCK;
+  uint8_t zero = 0, one = 1, c = (uint8_t)code;
+  unsigned long before = port_.baud();
+  if(!busWrite(id, lockReg, &zero, 1)) return RES_SUBSYS_COMM_ERROR;
+  busWrite(id, REG_BAUD, &c, 1);        // the servo may switch before it replies
+  port_.setBaud(baud);
+  busWrite(id, lockReg, &one, 1);
+  bool ok = busPing(id);
+  port_.setBaud(before);
+  return ok ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
+Result FeetechServoFactory::setCentreHere(uint8_t id) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  FeetechFamily fam; int model; const char* name; bool guessed;
+  if(!identify(id, fam, model, name, guessed)) return RES_COMMON_NOT_IN_LIST;
+  if(fam != FEETECH_STS) return RES_SUBSYS_HW_DEPENDENCY_MISSING;
+  uint8_t cal = 128;   // STS: writing 128 to the torque register stores the present position as centre
+  return busWrite(id, REG_TORQUE, &cal, 1) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
+Result FeetechServoFactory::setAngleLimits(uint8_t id, float minDeg, float maxDeg) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  if(minDeg > maxDeg) return RES_CMD_INVALID_ARGUMENT;
+  FeetechFamily fam; int model; const char* name; bool guessed;
+  if(!identify(id, fam, model, name, guessed)) return RES_COMMON_NOT_IN_LIST;
+  FeetechServo tmp(*this, id, fam);   // only for the unit conversions
+  int lo = (int)clampf(lroundf(tmp.centreRaw() + minDeg * tmp.stepsPerDeg()), 0, tmp.maxRaw());
+  int hi = (int)clampf(lroundf(tmp.centreRaw() + maxDeg * tmp.stepsPerDeg()), 0, tmp.maxRaw());
+  uint8_t d[4];
+  tmp.putWord(d, (uint16_t)lo);
+  tmp.putWord(d + 2, (uint16_t)hi);
+  return writeEEPROM(id, fam, REG_MIN_ANGLE, d, 4) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
+Result FeetechServoFactory::readRegisters(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  return busRead(id, addr, data, len) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
+Result FeetechServoFactory::writeRegisters(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len) {
+  if(!inSetup_) return RES_SUBSYS_WRONG_MODE;
+  return busWrite(id, addr, data, len) ? RES_OK : RES_SUBSYS_COMM_ERROR;
+}
+
 // ---------------------------------------------------------------- Arduino port
 
 #if defined(ARDUINO)
 SerialServoBusPort::SerialServoBusPort(HardwareSerial& ser, unsigned long baud, int dirPin, bool echo):
-  ser_(ser), dirPin_(dirPin), echo_(echo) {
+  ser_(ser), dirPin_(dirPin), echo_(echo), baud_(baud) {
   byteTimeUs_ = baud > 0 ? (unsigned int)((10000000UL + baud - 1) / baud) : 10;
   if(byteTimeUs_ < 1) byteTimeUs_ = 1;
   if(dirPin_ >= 0) { pinMode(dirPin_, OUTPUT); digitalWrite(dirPin_, LOW); }
+}
+
+bool SerialServoBusPort::setBaud(unsigned long baud) {
+  if(baud == 0) return false;
+  ser_.flush();
+#if defined(ARDUINO_ARCH_ESP32)
+  ser_.updateBaudRate(baud);
+#else
+  ser_.end();
+  ser_.begin(baud);
+#endif
+  while(ser_.read() >= 0);
+  baud_ = baud;
+  byteTimeUs_ = (unsigned int)((10000000UL + baud - 1) / baud);
+  if(byteTimeUs_ < 1) byteTimeUs_ = 1;
+  return true;
 }
 
 void SerialServoBusPort::write(const uint8_t* buf, size_t len) {

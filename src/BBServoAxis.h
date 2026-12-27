@@ -55,6 +55,7 @@ protected:
 };
 
 class ServoFactory;
+class ServoBusSetup;
 
 class ServoAxis {
 public:
@@ -155,7 +156,13 @@ public:
   size_t numServos() const { return servos_.size(); }
   ServoAxis* servo(size_t i) { return i < servos_.size() ? servos_[i] : nullptr; }
   ServoAxis* servoWithID(uint8_t id);
+  // Deletes the servo object (e.g. after its ID was changed in setup). Pointers to it become invalid.
+  bool removeServo(uint8_t id);
   unsigned failedTransfers() const { return failedTransfers_; }
+  // Setup functions (scan, IDs, baud rates), or nullptr if the bus has none. See BBServoBusSetup.h.
+  virtual ServoBusSetup* setup() { return nullptr; }
+  // True while the setup functions have the bus; step() does nothing then.
+  virtual bool paused() const { return false; }
   // Consecutive failed reads after which a servo counts as unavailable.
   void setFailureLimit(unsigned n) { failureLimit_ = n; }
   unsigned failureLimit() const { return failureLimit_; }

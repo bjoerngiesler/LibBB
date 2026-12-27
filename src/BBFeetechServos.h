@@ -28,6 +28,7 @@
 
 #include "BBServoAxis.h"
 #include "BBServoBusPort.h"
+#include "BBServoBusSetup.h"
 
 namespace bb {
 
@@ -82,7 +83,7 @@ protected:
   int model_, presentRaw_;
 };
 
-class FeetechServoFactory: public ServoFactory {
+class FeetechServoFactory: public ServoFactory, public ServoBusSetup {
 public:
   FeetechServoFactory(ServoBusPort& port);
   const char* name() const override { return "feetech"; }
@@ -103,12 +104,27 @@ public:
   // Fixed part of the reply timeout (servo's return delay + turnaround), microseconds.
   void setReplyTimeout(unsigned long us) { replyTimeoutUs_ = us; }
 
-  // Blocking helpers for setup and the console (not for use in the control loop).
-  bool ping(uint8_t id);
-  bool readRegisters(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len);
-  bool writeRegisters(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len);
-  // Changes a servo's ID (EEPROM). The servo object keeps its old ID: re-create it.
-  bool changeID(uint8_t oldID, uint8_t newID, FeetechFamily fam);
+  // --- setup (BBServoBusSetup.h); blocking, only between beginSetup() and endSetup() ---
+  ServoBusSetup* setup() override { return this; }
+  bool paused() const override { return inSetup_; }
+  Result beginSetup() override;
+  Result endSetup() override;
+  bool inSetup() const override { return inSetup_; }
+  const std::vector<unsigned long>& supportedBauds() const override;
+  unsigned long busBaud() const override { return port_.baud(); }
+  Result setBusBaud(unsigned long baud) override;
+  Result scan(std::vector<ServoBusFound>& found, const std::vector<unsigned long>& bauds = {},
+              uint8_t first = 0, uint8_t last = 253,
+              std::function<void(unsigned long baud)> progress = nullptr) override;
+  bool ping(uint8_t id) override { return inSetup_ && busPing(id); }
+  Result setServoID(uint8_t oldID, uint8_t newID) override;
+  Result setServoBaud(uint8_t id, unsigned long baud) override;
+  Result setCentreHere(uint8_t id) override;
+  Result setAngleLimits(uint8_t id, float minDeg, float maxDeg) override;
+  Result readRegisters(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len) override;
+  Result writeRegisters(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len) override;
+  // Reads the model number and finds the family from it (unknown models: STS assumed, guessed = true).
+  bool identify(uint8_t id, FeetechFamily& fam, int& model, const char*& name, bool& guessed);
 
   unsigned long lastStepBusUs() const { return lastBusUs_; }  // time spent on the bus in the last step
 
@@ -120,6 +136,10 @@ protected:
   // Reads one reply for id with exactly len data bytes. Returns the status byte, or -1.
   int receiveReply(uint8_t id, uint8_t* data, uint8_t len, unsigned long timeoutUs);
   unsigned long replyTimeFor(size_t bytes) const;
+  bool busPing(uint8_t id);
+  bool busRead(uint8_t id, uint8_t addr, uint8_t* data, uint8_t len);
+  bool busWrite(uint8_t id, uint8_t addr, const uint8_t* data, uint8_t len);
+  bool writeEEPROM(uint8_t id, FeetechFamily fam, uint8_t addr, const uint8_t* data, uint8_t len);
   bool writeSettings(FeetechServo* s);
   void syncWriteGoals(FeetechFamily fam, float dt);
   void requestStatus(FeetechFamily fam);   // SYNC READ request only
@@ -129,7 +149,8 @@ protected:
   uint8_t statusLen(FeetechFamily fam) const { return fam == FEETECH_STS ? 15 : 11; }
 
   ServoBusPort& port_;
-  bool async_, pending_;
+  bool async_, pending_, inSetup_;
+  unsigned long operatingBaud_;
   bool syncRead_[FEETECH_NUM_FAMILIES];
   unsigned syncReadMisses_[FEETECH_NUM_FAMILIES];
   std::vector<uint8_t> pendingIDs_[FEETECH_NUM_FAMILIES];

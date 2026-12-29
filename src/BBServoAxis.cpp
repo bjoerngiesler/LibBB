@@ -157,6 +157,10 @@ void ServoAxis::stepTrajectory(float dt) {
     return;
   }
   if(!trajInit_) {
+    // A servo that reports its position: wait for the first reading. Starting now would start the trajectory
+    // at the default goal 0, and setMeasured() would then no longer take the measured position as the goal,
+    // so the servo would drive to the centre. Without feedback (PWM) goal_ is all there is.
+    if(can(SERVO_CAP_POS_FEEDBACK) && !haveMeasured_) return;
     traj_.reset(haveMeasured_ && can(SERVO_CAP_POS_FEEDBACK) ? measured_ : goal_);
     trajInit_ = true;
   }
@@ -168,11 +172,14 @@ void ServoAxis::stepTrajectory(float dt) {
 }
 
 void ServoAxis::setMeasured(float servoDeg, float servoDegPerS, bool haveSpeed) {
+  bool first = !haveMeasured_;
   measured_ = servoToJoint(servoDeg);
   haveMeasured_ = true;
   if(haveSpeed) { measuredVel_ = servoRateToJoint(servoDegPerS, true); haveMeasuredVel_ = true; }
-  if(!trajInit_ && !goalDirty_ && mode_ == SERVO_MODE_POSITION) {
-    // First reading: make the current position the goal, so nothing moves on its own.
+  // First reading only: make the current position the goal, so nothing moves on its own. Later readings must
+  // leave the goal alone: servos with a hardware profile never set trajInit_, and goalDirty_ is cleared once the
+  // goal is sent, so without the first-reading test goal() would follow the measured position.
+  if(first && !trajInit_ && !goalDirty_ && mode_ == SERVO_MODE_POSITION) {
     goal_ = clampf(measured_, min_, max_);
   }
 }

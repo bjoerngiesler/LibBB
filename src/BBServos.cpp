@@ -225,7 +225,25 @@ Result bb::Servos::start(ConsoleStream* stream) {
 
   operationStatus_ = RES_OK;
   started_ = true;
+  if(reconfigureCB_) reconfigureCB_();
   return RES_OK;
+}
+
+// A rebooted servo comes back with torque off and its RAM at the defaults (gains, profile, goal current); the
+// operating mode and direction live in its EEPROM and stay. Bring the cache in line with that the way start() does
+// (plain position mode, goal = present), send every sync write again, let the droid apply its settings, torque on.
+void bb::Servos::afterReboot(uint8_t id) {
+  Servo* s = servoWithID(id);
+  if(s == nullptr) return;
+  dxl_.setOperatingMode(id, OP_POSITION);
+  s->mode = CONTROL_POSITION;
+  dxl_.writeControlTableItem(ControlTableItem::RETURN_DELAY_TIME, id, 5);
+  int32_t p = dxl_.readControlTableItem(ControlTableItem::PRESENT_POSITION, id);
+  if(dxl_.getLastLibErrCode() == DXL_LIB_OK) s->goalPos = s->presentPos = p;
+  swPrfVelInfos.is_info_changed = true;
+  swGoalPosInfos.is_info_changed = true;
+  swGoalVelInfos.is_info_changed = true;
+  swGoalCurInfos.is_info_changed = true;
 }
 
 Result bb::Servos::stop(ConsoleStream* stream) {
@@ -375,20 +393,25 @@ Result bb::Servos::handleConsoleCommand(const std::vector<String>& words, Consol
     Runloop::runloop.excuseOverrun();
 
     if (words.size() != 2) return RES_CMD_INVALID_ARGUMENT_COUNT;
+    std::vector<uint8_t> ids;
     if(words[1] == "all") {
-      for (auto& s : servos_) {
-        if (stream) {
-          stream->printf("Rebooting %d... ", s.id);
-        }
-        dxl_.reboot(s.id);
-      }
+      for (auto& s : servos_) ids.push_back(s.id);
     } else {
       uint8_t id = words[1].toInt();
       if(servoWithID(id) == NULL) return RES_CMD_INVALID_ARGUMENT;
+      ids.push_back(id);
+    }
+    for(auto id: ids) {
+      if (stream) stream->printf("Rebooting %d... ", id);
       dxl_.reboot(id);
     }
 
     delay(1000);
+
+    for(auto id: ids) afterReboot(id);
+    if(reconfigureCB_) reconfigureCB_();
+    for(auto id: ids) torqueOnAtPresent(id);
+    if (stream) stream->printf("settings applied again, torque on.\n");
 
     return RES_OK;
   }
@@ -1072,9 +1095,29 @@ void bb::Servos::teardownSyncBuffers() {
   swGoalCurInfos.xel_count = 0;
 }
 
+// Dynamixel2Arduino's syncRead() reads one status packet per servo and stops at the first one whose ID doesn't match,
+// and nothing empties the receive buffer before a request. So a single stray packet (a late reply, e.g. to a write
+// whose reply timed out) shifted every later read by one: sync reads failed until "servos start" restarted the port.
+// Bytes waiting before a request can't belong to it: drop them, and say so.
+void bb::Servos::drainStrayBytes(const char* before) {
+  DXLPortHandler* port = dxl_.getPort();
+  if(port == nullptr) return;
+  unsigned n = 0;
+  while(port->available() > 0 && n < 1024) { port->read(); n++; }
+  if(n == 0) return;
+  strayBytes_ += n;
+  strayEvents_++;
+  if(lastStrayLogMs_ == 0 || millis() - lastStrayLogMs_ > 1000) {
+    lastStrayLogMs_ = millis();
+    Console::console.printfBroadcast("servo: %u stray bytes on the bus before the %s sync read, dropped (%lu times, %lu bytes so far)\n",
+      n, before, strayEvents_, strayBytes_);
+  }
+}
+
 Result bb::Servos::syncReadInfo(ConsoleStream *stream) {
   uint8_t recv_cnt;
   
+  drainStrayBytes("position");
   recv_cnt = dxl_.syncRead(&srPresentInfos);
   if(recv_cnt != servos_.size()) {
     if(stream) stream->printf("servo: Receiving position failed (%d instead of %d replies), error code %d!\n", recv_cnt, servos_.size(), dxl_.getLastLibErrCode());
@@ -1082,6 +1125,7 @@ Result bb::Servos::syncReadInfo(ConsoleStream *stream) {
     return RES_SUBSYS_HW_DEPENDENCY_MISSING;
   }
 
+  drainStrayBytes("load");
   recv_cnt = dxl_.syncRead(&srLoadInfos);
   if(recv_cnt != servos_.size()) {
     if(stream) stream->printf("servo: Receiving load failed!\n");

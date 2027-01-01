@@ -5,6 +5,7 @@
 #include "BBConsole.h"
 #include <DynamixelShield.h>
 #include <vector>
+#include <functional>
 
 namespace bb {
 
@@ -85,6 +86,11 @@ public:
 
   Result write() { return syncWriteInfo(); }
 
+  //! Called after "servos start" and after a servo reboot, once the servos answer again: the droid applies its
+  //! settings (offsets, ranges, direction, mode, gains, profile) there. start() and a reboot reset them (start() sets
+  //! plain position mode and offset 0; a reboot clears the servo's RAM: gains, profile, goal current).
+  void setReconfigureCallback(std::function<void()> cb) { reconfigureCB_ = cb; }
+
 protected:
   Servos();
   DynamixelShield dxl_;
@@ -113,7 +119,12 @@ protected:
   bool torqueOffOnStop_;
 
   void torqueOnAtPresent(uint8_t id);
+  void afterReboot(uint8_t id);       // see setReconfigureCallback()
+  std::function<void()> reconfigureCB_;
   void printFailureDiagnostics();
+  //! Empties the bus receive buffer before a sync read and counts what was there (see syncReadInfo()).
+  void drainStrayBytes(const char* before);
+  unsigned long strayBytes_ = 0, strayEvents_ = 0, lastStrayLogMs_ = 0;
   bool getControlTableItemInfo(uint16_t model, uint8_t item, DYNAMIXEL::ControlTableItemInfo_t& info);
 
   typedef struct {

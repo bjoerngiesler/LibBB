@@ -26,7 +26,7 @@ public:
 
 	void setCycleTimeMicros(unsigned long microseconds); // not milli, micro.
 	unsigned long cycleTimeMicros();
-	float cycleTimeSeconds() { return ((float)cycleTimeMicros())/1e6; }
+	float cycleTimeSeconds() { return ((float)cycleTimeMicros())/1e6f; }
 
 	// Make clear that the current cycle will likely overrun the time budget, and suppress message.
 	// Only valid for the current cycle, flag will be cleared after using.

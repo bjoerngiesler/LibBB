@@ -3,6 +3,7 @@
 #include <LibBB.h>
 #include "BBRunloop.h"
 #include "BBConsole.h"
+#include "BBHeapTrace.h"
 
 bb::Runloop bb::Runloop::runloop;
 
@@ -47,6 +48,9 @@ bb::Result bb::Runloop::start(ConsoleStream* stream) {
 			}
 		}
 
+#if BB_HEAP_TRACE
+		bb::heapCheck("timed callbacks");
+#endif
 		// ...then run step() on all subsystems...
 		const std::vector<Subsystem*>& subsys = SubsystemManager::manager.subsystems();
 		if(subsystemTiming_.size() != subsys.size()) subsystemTiming_.resize(subsys.size());
@@ -59,11 +63,17 @@ bb::Result bb::Runloop::start(ConsoleStream* stream) {
 				s->stepIfNotStarted();
 			}
 			subsystemTiming_[i].add(micros()-us);
+#if BB_HEAP_TRACE
+			bb::heapCheck(s->name());
+#endif
 			if(runningStatus_) Console::console.printfBroadcast("%s: %luus ", s->name(), subsystemTiming_[i].last());
 		}
 
 		// ...and run streams once...
 		runStreams();
+#if BB_HEAP_TRACE
+		bb::heapCheck("streams");
+#endif
 
 		// ...find out how long we took...
 		unsigned long micros_end_loop = micros();
@@ -86,14 +96,14 @@ bb::Result bb::Runloop::start(ConsoleStream* stream) {
 			}
 		} else if(excuseOverrun_ == false && suppressOverrun_ == false) {
 			// overran? Bicker.
-			String msg;
-			char buf[255];
-			snprintf(buf, 255, "%ld/%ldus spent in loop: ", looptime, cycleTime_);
-			msg = buf;
-			for(size_t i=0; i<subsystemTiming_.size(); i++) {
-				msg = msg + subsys[i]->name() + ": " + subsystemTiming_[i].last() + "us  ";
+			// in a fixed buffer: building it with String took ~20 allocations per overrun, and on D-O (heap and stack
+			// 755 bytes apart with Wi-Fi) the churn crashed malloc
+			char buf[200];
+			size_t n = snprintf(buf, sizeof(buf), "%ld/%ldus spent in loop: ", looptime, cycleTime_);
+			for(size_t i=0; i<subsystemTiming_.size() && i<subsys.size() && n < sizeof(buf); i++) {
+				n += snprintf(buf + n, sizeof(buf) - n, "%s: %luus  ", subsys[i]->name(), subsystemTiming_[i].last());
 			}
-			LOG(LOG_WARN, "%s\n", msg.c_str());
+			LOG(LOG_WARN, "%s\n", buf);
 		}
 
 		excuseOverrun_ = false;
@@ -119,10 +129,14 @@ bb::Runloop::TimingStats bb::Runloop::TimingSection::stats() const {
 	s.count = done_.count;
 	s.min = done_.min;
 	s.max = done_.max;
-	double mean = (double)done_.sum / done_.count;
-	double var = (double)done_.sumSq / done_.count - mean * mean;
-	s.mean = mean;
-	s.stddev = var > 0 ? sqrt(var) : 0;
+	// Variance exactly in integers (count^2 * var = count * sumSq - sum^2), so that "mean of the squares minus the
+	// square of the mean" doesn't lose its digits in float. Fits: count ~100-1000 per second, sumSq < 2^50.
+	uint64_t n = done_.count;
+	uint64_t num = n * done_.sumSq - (uint64_t)done_.sum * done_.sum;
+	// uint64_t to float by halves: the library's conversion goes through double
+	float numF = float(uint32_t(num >> 32)) * 4294967296.0f + float(uint32_t(num));
+	s.mean = float(done_.sum) / float(n);
+	s.stddev = sqrtf(numF) / float(n);
 	return s;
 }
 

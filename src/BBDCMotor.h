@@ -40,7 +40,7 @@ public:
   // Negative numbers run the motor backward. 
   // Between (-1..1) the motor will idle.
   virtual Result set(float speed);
-  virtual Result brake(float force=10.0);
+  virtual Result brake(float force=10.0f);
   virtual float present() { return speed_; }
   virtual void setEnabled(bool en);
   virtual bool isEnabled() { return en_; }
@@ -48,7 +48,7 @@ public:
   virtual bool isReverse() { return reverse_; }
 
   virtual void setEndstop(uint8_t endstop, uint8_t mode);
-  virtual bool brakeIfEndstop(float force=10.0);
+  virtual bool brakeIfEndstop(float force=10.0f);
 
   virtual uint8_t deadband() { return deadband_; }
   virtual void setDeadband(uint8_t db) { deadband_ = db; }

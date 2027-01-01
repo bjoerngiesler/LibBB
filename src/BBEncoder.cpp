@@ -61,7 +61,7 @@ bb::Encoder::Encoder(uint8_t pin_enc_a, uint8_t pin_enc_b, InputMode mode, Unit 
   filtPos_(25, 100, true) {
   mode_ = mode;
   unit_ = unit;
-  mmPT_ = 1.0;
+  mmPT_ = 1.0f;
   lastCycleUS_ = micros();
 #if !defined(ARDUINO_CYTRON_MOTION_2350_PRO)
   presentPos_ = enc_.read();
@@ -164,7 +164,7 @@ bb::Result bb::Encoder::update() {
   presentPos_ = ticks;
   presentPosFiltered_ = filtPos_.filter(presentPos_);
 
-  presentSpeed_ = ((double)lastCycleTicks_ / (double)dt)*1e6;
+  presentSpeed_ = (float(lastCycleTicks_) / float(dt))*1e6f;
   presentSpeedFiltered_ = filtSpeed_.filter(presentSpeed_);
 
   return RES_OK;

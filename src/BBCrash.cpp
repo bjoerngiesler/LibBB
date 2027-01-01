@@ -57,7 +57,18 @@ extern "C" __attribute__((naked)) void HardFault_Handler(void) {
     ".ltorg           \n");
 }
 
+// Stack high-water mark: the free RAM between heap end and stack is filled with a pattern at boot; memReport()
+// finds how far down the stack has ever reached (the first byte above the heap end that isn't the pattern).
+static const uint8_t STACK_PAINT = 0xA5;
+static void paintStack() {
+  char top;
+  char* from = sbrk(0) + 16;
+  char* to = &top - 256;   // leave the frames of begin() / setup() alone
+  for(char* p = from; p < to; p++) *p = STACK_PAINT;
+}
+
 void bb::crash::begin() {
+  paintStack();
   resetCause = PM->RCAUSE.reg;
   if(crashInfo.magic == CRASH_MAGIC) {
     lastCrash.magic = crashInfo.magic;
@@ -87,6 +98,9 @@ void bb::crash::memReport() {
   struct mallinfo mi = mallinfo();
   bb::printf("Memory: heap end 0x%08lx, stack 0x%08lx, gap %ld bytes; heap %d bytes in use, %d free inside the heap\n",
              (unsigned long)heapEnd, (unsigned long)&top, (long)(&top - heapEnd), mi.uordblks, mi.fordblks);
+  char* p = heapEnd;
+  while(p < &top && *(volatile uint8_t*)p == STACK_PAINT) p++;
+  bb::printf("Stack high-water: came within %ld bytes of the heap end (0 = reached or overran it)\n", (long)(p - heapEnd));
 }
 
 void bb::crash::report() {

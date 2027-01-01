@@ -23,7 +23,7 @@ static const uint8_t REG_STATUS = 0x1E, STATUS_XLDA = 0x01, STATUS_GDA = 0x02;
 static const uint8_t REG_OUT_TEMP_L = 0x20, REG_OUTX_L_G = 0x22;
 static const float CALIB_MAX_SPREAD_DPS = 5.0f;   // more than this between samples: the droid was moved
 
-bb::IMUControlInput::IMUControlInput(IMU& imu, IMUControlInput::ProbeType pt, bool inverse): filter_(100.0f, 100.0), imu_(imu) {
+bb::IMUControlInput::IMUControlInput(IMU& imu, IMUControlInput::ProbeType pt, bool inverse): filter_(100.0f, 100.0f), imu_(imu) {
   pt_ = pt;
   bias_ = 0;
   deadband_ = 0;
@@ -53,7 +53,7 @@ float bb::IMUControlInput::present() {
     break;
   }
 
-  if(fabs(retval) < fabs(deadband_)) return 0.0f;
+  if(fabsf(retval) < fabsf(deadband_)) return 0.0f;
   if(inv_) return -retval;
   return retval;
 }
@@ -105,7 +105,7 @@ bool bb::IMU::begin(uint8_t addr) {
     Console::console.printfBroadcast("IMU setup at 0x%x failed!\n", addr_);
     return false;
   }
-  dataRate_ = 104.0;
+  dataRate_ = 104.0f;
   Runloop::runloop.setCycleTimeMicros(1000000/dataRate_);
   madgwick_.begin(dataRate_);
 
@@ -362,7 +362,7 @@ bool bb::IMU::getGravCorrectedAccel(float& ax, float& ay, float& az) {
 bool bb::IMU::calibrate(ConsoleStream *stream, int milliseconds, int step) {
   if(!available_) return false;
 
-  double avgR = 0.0, avgP = 0.0, avgH = 0.0, avgX = 0.0, avgY = 0.0, avgZ = 0.0;
+  float avgR = 0.0f, avgP = 0.0f, avgH = 0.0f, avgX = 0.0f, avgY = 0.0f, avgZ = 0.0f;
   float minRate[3] = {1e9f, 1e9f, 1e9f}, maxRate[3] = {-1e9f, -1e9f, -1e9f};
   int count = 0, failed = 0;
 
@@ -389,7 +389,7 @@ bool bb::IMU::calibrate(ConsoleStream *stream, int milliseconds, int step) {
 
   avgP /= count; avgR /= count; avgH /= count;
   avgX /= count; avgY /= count; avgZ /= count;
-  avgZ -= 1.0;
+  avgZ -= 1.0f;
 
   float spread = 0.0f;
   for(int i=0; i<3; i++) if(maxRate[i] - minRate[i] > spread) spread = maxRate[i] - minRate[i];

@@ -39,8 +39,14 @@ public:
 	int vprintf(const char* format, va_list args) {
 		va_list args2;
 		va_copy(args2, args); // a va_list may only be consumed once
-		int len = vsnprintf(NULL, 0, format, args2) + 1;
+		// short messages on the stack: an allocation per message fragments a SAMD21's nearly full heap
+		char small[160];
+		int len = vsnprintf(small, sizeof(small), format, args2) + 1;
 		va_end(args2);
+		if(len <= (int)sizeof(small)) {
+			printfFinal(small);
+			return len;
+		}
 		char *buf = new char[len];
 		vsnprintf(buf, len, format, args);
 		printfFinal(buf);
@@ -49,6 +55,9 @@ public:
 	}
 
 	virtual int printfFinal(const char* str) = 0;
+
+	//! The line typed so far (the console collects it here until the newline comes): one per stream.
+	String inputLine;
 
 	void printGreeting() {
 		printfFinal("Console ready. Type \"help\" for instructions.\n> ");

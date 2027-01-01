@@ -41,6 +41,7 @@ bb::Result bb::ServoControlOutput::set(float value) {
   float p;
   switch(mode_) {
   case Servos::CONTROL_POSITION:
+  case Servos::CONTROL_CURRENT_POSITION:
     p = value+offset_;
     //bb::printf("Setting position to %.1f (%.1f, %.1f)\n", p, value, offset_);
     if(Servos::servos.setGoalPos(sn_, p) == true) return RES_OK;
@@ -123,7 +124,7 @@ Result bb::Servos::start(ConsoleStream* stream) {
   teardownSyncBuffers();
   servos_.clear();
 
-  dxl_.setPortProtocolVersion(2.0);
+  dxl_.setPortProtocolVersion(2.0f);
   unsigned int bps = 0;
 
   if(stream) stream->printf("Detecting Dynamixels... ");
@@ -217,8 +218,9 @@ Result bb::Servos::start(ConsoleStream* stream) {
   for (auto& s : servos_) {
     dxl_.setOperatingMode(s.id, OP_POSITION);
     dxl_.writeControlTableItem(ControlTableItem::RETURN_DELAY_TIME, s.id, 5);
-    dxl_.writeControlTableItem(ControlTableItem::DRIVE_MODE, s.id, 0);
-    dxl_.torqueOn(s.id);
+    // DRIVE_MODE is not reset here: it holds the direction the droid set from its parameters (setInverted(),
+    // stored in the servo's EEPROM). Resetting it on a restart reversed the servo until the parameters were applied again.
+    torqueOnAtPresent(s.id);
   }
 
   operationStatus_ = RES_OK;
@@ -243,6 +245,24 @@ Result bb::Servos::stop(ConsoleStream* stream) {
   return RES_OK;
 }
 
+// First failed read of a series: is the sync read table intact, and do the servos answer a plain ping?
+// (Tells a corrupted table from a dead port.)
+void bb::Servos::printFailureDiagnostics() {
+  Console::console.printfBroadcast("servo diag: sync read addr %d len %d count %d buf %p cap %d xels %p (servos %d at %p)\n",
+    srPresentInfos.addr, srPresentInfos.addr_length, srPresentInfos.xel_count, srPresentInfos.packet.p_buf,
+    srPresentInfos.packet.buf_capacity, srPresentInfos.p_xels, servos_.size(), servos_.data());
+  for(unsigned i = 0; i < srPresentInfos.xel_count && srPresentInfos.p_xels != NULL && i < 8; i++)
+    Console::console.printfBroadcast("servo diag: xel %d id %d recv %p err %d\n", i, srPresentInfos.p_xels[i].id,
+      srPresentInfos.p_xels[i].p_recv_buf, srPresentInfos.p_xels[i].error);
+  for(auto& s: servos_) {
+    bool ok = dxl_.ping(s.id);
+    Console::console.printfBroadcast("servo diag: ping %d %s (lib err %d)\n", s.id, ok ? "OK" : "FAILED", dxl_.getLastLibErrCode());
+  }
+#if defined(ARDUINO_ARCH_SAMD)
+  bb::crash::memReport();
+#endif
+}
+
 Result bb::Servos::step() {
   static unsigned int failcount = 0;
 
@@ -258,6 +278,7 @@ Result bb::Servos::step() {
   Result res = syncReadInfo();
   if(res!=RES_OK) {
     failcount++;
+    if(failcount == 1 || failcount == 20) printFailureDiagnostics();
     return RES_SUBSYS_COMM_ERROR;
   }
 
@@ -268,7 +289,7 @@ Result bb::Servos::step() {
   }
 
   for(auto& s: servos_) {
-    int maxload = (int)(1193.0*0.8);
+    int maxload = (int)(1193.0f*0.8f);
     if(s.load > maxload || s.load < -maxload) {
       Console::console.printfBroadcast("Warning - servo %d load %d exceeds 80%%!\n", s.id, s.load);
     }
@@ -286,8 +307,9 @@ Result bb::Servos::handleConsoleCommand(const std::vector<String>& words, Consol
     if (words.size() != 3) return RES_CMD_INVALID_ARGUMENT_COUNT;
     unsigned int id = words[1] == "all" ? ID_ALL : words[1].toInt();
     float angle = words[2].toFloat();
-    if(angle < 0 || angle > 360.0) return RES_CMD_INVALID_ARGUMENT;
-    if(controlMode(id) != CONTROL_POSITION) setControlMode(id, CONTROL_POSITION);
+    if(angle < 0 || angle > 360.0f) return RES_CMD_INVALID_ARGUMENT;
+    ControlMode m = controlMode(id);
+    if(m != CONTROL_POSITION && m != CONTROL_CURRENT_POSITION) setControlMode(id, CONTROL_POSITION);
     if(setGoalPos(id, angle)) return RES_OK;
     return RES_CMD_INVALID_ARGUMENT;
   }
@@ -409,7 +431,7 @@ Result bb::Servos::home(uint8_t id, float vel, unsigned int maxLoadPercent, Cons
 
   Result res;
   int maxoffs = 0;
-  uint32_t rawVel = vel / 0.229; // vel is given in units of 0.229rev/min
+  uint32_t rawVel = vel / 0.229f; // vel is given in units of 0.229rev/min
   unsigned int maxLoad = maxLoadPercent * 10;
 
   res = syncReadInfo();
@@ -446,7 +468,7 @@ Result bb::Servos::home(uint8_t id, float vel, unsigned int maxLoadPercent, Cons
   if(res != RES_OK) return res;
 
   // how many ms should it take to reach the goal?
-  float timeToReachGoalMS = maxoffs / ((vel * 4096.0) / 60000);
+  float timeToReachGoalMS = maxoffs / ((vel * 4096.0f) / 60000);
 
   int timeRemaining = (int)(2*timeToReachGoalMS);
   bool allReachedGoal = false;
@@ -500,15 +522,31 @@ Result bb::Servos::switchTorque(uint8_t id, bool onoff) {
   if (operationStatus_ != RES_OK) return operationStatus_;
   if(id == ID_ALL) {
     for(auto& s: servos_) {
-      if(onoff) dxl_.torqueOn(s.id);
+      if(onoff) torqueOnAtPresent(s.id);
       else dxl_.torqueOff(s.id);
     }
   } else {
-    if(onoff) dxl_.torqueOn(id);
+    if(onoff) torqueOnAtPresent(id);
     else dxl_.torqueOff(id);
   }
   
   return RES_OK;
+}
+
+// A servo whose torque is off may hold an old goal: switching it on would make it jump there. So the present
+// position becomes the goal first (in the servo and in the next sync write).
+void bb::Servos::torqueOnAtPresent(uint8_t id) {
+  Servo *s = servoWithID(id);
+  if(s != NULL && dxl_.readControlTableItem(ControlTableItem::TORQUE_ENABLE, id) == 0) {
+    int32_t p = dxl_.readControlTableItem(ControlTableItem::PRESENT_POSITION, id);
+    if(dxl_.getLastLibErrCode() == DXL_LIB_OK) {
+      s->presentPos = p;
+      s->goalPos = p;
+      dxl_.writeControlTableItem(ControlTableItem::GOAL_POSITION, id, p);
+      swGoalPosInfos.is_info_changed = true;
+    }
+  }
+  dxl_.torqueOn(id);
 }
 
 bool bb::Servos::isTorqueOn(uint8_t id) {
@@ -535,12 +573,16 @@ void bb::Servos::printStatus(ConsoleStream* stream, int id) {
     case CONTROL_POSITION: stream->printf("pos ctrl mode, "); break;
     case CONTROL_VELOCITY: stream->printf("vel ctrl mode, "); break;
     case CONTROL_CURRENT: stream->printf("cur ctrl mode, "); break;
+    case CONTROL_CURRENT_POSITION: stream->printf("cur-limited pos ctrl mode, "); break;
     default: stream->printf("unknonw ctrl mode, "); break;
     }
     
     stream->printf("range: [%d..%d], offset: %d, invert: %d, ", s->min, s->max, s->offset, dxl_.readControlTableItem(ControlTableItem::DRIVE_MODE, id) & 0x1);
 
-    stream->printf("hw err: $%x", dxl_.readControlTableItem(ControlTableItem::HARDWARE_ERROR_STATUS, id));
+    stream->printf("hw err: $%x, temp: %dC", dxl_.readControlTableItem(ControlTableItem::HARDWARE_ERROR_STATUS, id), readTemperature(id));
+    // Supply at the servo (0.1 V units) and motor PWM (X series: +-885 = 100 %, limit in register 36)
+    stream->printf(", input: %.1fV, pwm: %d of %d", dxl_.readControlTableItem(ControlTableItem::PRESENT_INPUT_VOLTAGE, id) * 0.1f,
+                   (int16_t)dxl_.readControlTableItem(ControlTableItem::PRESENT_PWM, id), (int)dxl_.readControlTableItem(ControlTableItem::PWM_LIMIT, id));
     uint8_t operatingMode = dxl_.readControlTableItem(ControlTableItem::OPERATING_MODE, id);
     stream->printf(", mode: %d", operatingMode);
     if(operatingMode == OP_CURRENT_BASED_POSITION) {
@@ -586,7 +628,7 @@ bool bb::Servos::setOffset(uint8_t id, float offset, ValueType t) {
   if(s == NULL) return false;
 
   if(t == VALUE_DEGREE) {
-    s->offset = (offset * 4096.0) / 360.0;
+    s->offset = (offset * 4096.0f) / 360.0f;
   } else {
     s->offset = offset;
   }
@@ -595,11 +637,32 @@ bool bb::Servos::setOffset(uint8_t id, float offset, ValueType t) {
 
 bool bb::Servos::setInverted(uint8_t id, bool invert) {
   uint8_t dm = dxl_.readControlTableItem(ControlTableItem::DRIVE_MODE, id);
-  if(invert) dm |= 0x1;
-  else dm &= ~0x1;
-  dxl_.writeControlTableItem(ControlTableItem::DRIVE_MODE, id, dm);
+  uint8_t newDm = invert ? (dm | 0x1) : (dm & ~0x1);
+  if(newDm == dm) return true;
 
-  return true;
+  // DRIVE_MODE lives in the EEPROM area: an X-series servo ignores the write while torque is on.
+  // Switch torque off briefly (the servo goes limp for a few ms) and restore it afterwards.
+  bool torque = dxl_.readControlTableItem(ControlTableItem::TORQUE_ENABLE, id);
+  if(torque) dxl_.torqueOff(id);
+  dxl_.writeControlTableItem(ControlTableItem::DRIVE_MODE, id, newDm);
+  if(torque) torqueOnAtPresent(id);
+
+  return (dxl_.readControlTableItem(ControlTableItem::DRIVE_MODE, id) & 0x1) == (invert ? 1 : 0);
+}
+
+bool bb::Servos::setShutdownMask(uint8_t id, uint8_t mask) {
+  if(servoWithID(id) == nullptr) return false;
+  if(dxl_.readControlTableItem(ControlTableItem::SHUTDOWN, id) == mask) return true;
+  bool torque = dxl_.readControlTableItem(ControlTableItem::TORQUE_ENABLE, id);   // EEPROM area: torque must be off
+  if(torque) dxl_.torqueOff(id);
+  dxl_.writeControlTableItem(ControlTableItem::SHUTDOWN, id, mask);
+  if(torque) torqueOnAtPresent(id);
+  return dxl_.readControlTableItem(ControlTableItem::SHUTDOWN, id) == mask;
+}
+
+int bb::Servos::shutdownMask(uint8_t id) {
+  if(servoWithID(id) == nullptr) return -1;
+  return dxl_.readControlTableItem(ControlTableItem::SHUTDOWN, id);
 }
 
 bool bb::Servos::inverted(uint8_t id) {
@@ -617,6 +680,7 @@ bool bb::Servos::setControlMode(uint8_t id, ControlMode mode) {
   case CONTROL_POSITION: op = OP_POSITION; break;
   case CONTROL_VELOCITY: op = OP_VELOCITY; break;
   case CONTROL_CURRENT: op = OP_CURRENT; break;
+  case CONTROL_CURRENT_POSITION: op = OP_CURRENT_BASED_POSITION; break;
   default:
     bb::printf("Can't switch to control mode %d\n", mode);
     return false;
@@ -626,12 +690,20 @@ bool bb::Servos::setControlMode(uint8_t id, ControlMode mode) {
   if(torque) bb::printf("Need to switch torque off\n");
   else bb::printf("No need to switch torque\n");
 
+  // Changing the operating mode resets the motion profile to 0 (= no profile, full speed): keep it.
+  int32_t prfVel = dxl_.readControlTableItem(ControlTableItem::PROFILE_VELOCITY, id);
+  int32_t prfAcc = dxl_.readControlTableItem(ControlTableItem::PROFILE_ACCELERATION, id);
   if(torque) dxl_.torqueOff(s->id);
   dxl_.writeControlTableItem(ControlTableItem::OPERATING_MODE, id, op);
+  dxl_.writeControlTableItem(ControlTableItem::PROFILE_VELOCITY, id, prfVel);
+  dxl_.writeControlTableItem(ControlTableItem::PROFILE_ACCELERATION, id, prfAcc);
   if(dxl_.readControlTableItem(ControlTableItem::OPERATING_MODE, id) == op) {
     bb::printf("Successfully changed operating mode to %d\n", op);
     s->mode = mode;
-    if(torque) dxl_.torqueOn(s->id);
+    // In current-based position mode the goal current is the current limit: 0 would mean no torque at all.
+    // Write it directly (the sync write only goes out when a goal current changes).
+    if(op == OP_CURRENT_BASED_POSITION) dxl_.writeControlTableItem(ControlTableItem::GOAL_CURRENT, id, s->goalCur);
+    if(torque) torqueOnAtPresent(s->id);
     return true;
   }
   bb::printf("Error changing operating mode to %d\n", op);
@@ -652,6 +724,9 @@ bb::Servos::ControlMode bb::Servos::controlMode(uint8_t id) {
     break;
   case CONTROL_CURRENT:
     if(op == OP_CURRENT) return CONTROL_CURRENT;
+    break;
+  case CONTROL_CURRENT_POSITION:
+    if(op == OP_CURRENT_BASED_POSITION) return CONTROL_CURRENT_POSITION;
     break;
   case CONTROL_UNKNOWN:
   default:
@@ -702,7 +777,7 @@ bool bb::Servos::setGoalVel(uint8_t id, float goalVel, ValueType t) {
   int32_t g;
   if(t == VALUE_RAW) g = int32_t(goalVel);
   else { // goal vel is deg/s, convert to units of 0.229rev/min
-    g = int32_t(goalVel/(6*0.229));
+    g = int32_t(goalVel/(6*0.229f));
   }
   s->goalVel = g;
   swGoalVelInfos.is_info_changed = true;
@@ -715,7 +790,7 @@ float bb::Servos::goalVel(uint8_t id, ValueType t) {
   if(s == NULL) return 0;
   if(t == VALUE_RAW) return s->goalVel;
   float g = s->goalVel;
-  return (g*(6.0*0.229));
+  return (g*(6.0f*0.229f));
 }
 
 bool bb::Servos::setGoalCur(uint8_t id, float goalCur, ValueType t) {
@@ -733,7 +808,7 @@ bool bb::Servos::setGoalCur(uint8_t id, float goalCur, ValueType t) {
   int32_t g;
   if(t == VALUE_RAW) g = int16_t(goalCur);
   else { // goal cur is mA, convert to units of 2.69mA
-    g = int16_t(goalCur/2.69);
+    g = int16_t(goalCur/2.69f);
   }
   s->goalCur = g;
   swGoalCurInfos.is_info_changed = true;
@@ -746,7 +821,7 @@ float bb::Servos::goalCur(uint8_t id, ValueType t) {
   if(s == NULL) return 0;
   if(t == VALUE_RAW) return s->goalCur;
   float g = s->goalCur;
-  return g*2.69;
+  return g*2.69f;
 }
 
 bool bb::Servos::setProfileVelocity(uint8_t id, float vel, ValueType t) {
@@ -763,7 +838,7 @@ bool bb::Servos::setProfileVelocity(uint8_t id, float vel, ValueType t) {
   if(s == NULL) return false;
   uint32_t v = vel;
   if(t == VALUE_DEGREE) {
-    v = (uint32_t)((vel / 6.0f) / 0.229); // deg/s to rev/min, and then multiply with steps of 0.229
+    v = (uint32_t)((vel / 6.0f) / 0.229f); // deg/s to rev/min, and then multiply with steps of 0.229
   }
 
   s->profileVel = v;
@@ -776,7 +851,7 @@ uint32_t bb::Servos::computeRawValue(float val, ValueType t) {
   int32_t retval;
   switch (t) {
     case VALUE_DEGREE:
-      retval = 4096.0 * (val / 360.0);
+      retval = 4096.0f * (val / 360.0f);
       break;
     case VALUE_RAW:
     default:
@@ -803,7 +878,7 @@ float bb::Servos::goalPos(uint8_t id, ValueType t) {
   if (s == NULL) return 0.0f;
 
   if (t == VALUE_DEGREE)
-    return 360.0 * (s->goalPos / 4096.0);
+    return 360.0f * (s->goalPos / 4096.0f);
   else
     return s->goalPos;
 }
@@ -811,7 +886,7 @@ float bb::Servos::goalPos(uint8_t id, ValueType t) {
 float bb::Servos::presentPos(uint8_t id, ValueType t) {
   Servo *s = servoWithID(id);
   if (s == NULL) return 0.0f;
-  if (t == VALUE_DEGREE) return (s->presentPos / 4096.0) * 360.0;
+  if (t == VALUE_DEGREE) return (s->presentPos / 4096.0f) * 360.0f;
   else return s->presentPos;
 }
 
@@ -821,6 +896,13 @@ float bb::Servos::load(uint8_t id) {
   Servo *s = servoWithID(id);
   if (s == NULL) return 0.0f;
   return s->load;
+}
+
+int bb::Servos::readTemperature(uint8_t id) {
+  if(servoWithID(id) == NULL) return -1;
+  int32_t t = dxl_.readControlTableItem(ControlTableItem::PRESENT_TEMPERATURE, id);
+  if(dxl_.getLastLibErrCode() != DXL_LIB_OK) return -1;
+  return t;
 }
 
 uint8_t bb::Servos::errorStatus(uint8_t id) {
@@ -839,10 +921,11 @@ void bb::Servos::setLoadShutdownEnabled(uint8_t id, bool yesno) {
 }
 
 bool bb::Servos::setPIDValues(uint8_t id, uint16_t kp, uint16_t ki, uint16_t kd) {
-  dxl_.writeControlTableItem(ControlTableItem::P_GAIN, id, kp);
-  dxl_.writeControlTableItem(ControlTableItem::I_GAIN, id, ki);
-  dxl_.writeControlTableItem(ControlTableItem::D_GAIN, id, kd);
-  return true;
+  // X series: position loop gains (84 / 82 / 80, RAM). P_GAIN / I_GAIN / D_GAIN are the old AX / MX registers.
+  bool ok = dxl_.writeControlTableItem(ControlTableItem::POSITION_P_GAIN, id, kp);
+  ok = dxl_.writeControlTableItem(ControlTableItem::POSITION_I_GAIN, id, ki) && ok;
+  ok = dxl_.writeControlTableItem(ControlTableItem::POSITION_D_GAIN, id, kd) && ok;
+  return ok;
 }
 
 

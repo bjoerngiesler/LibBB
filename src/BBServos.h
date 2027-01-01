@@ -20,6 +20,7 @@ public:
     CONTROL_POSITION          = 0,
     CONTROL_VELOCITY          = 1,
     CONTROL_CURRENT           = 2,
+    CONTROL_CURRENT_POSITION  = 3,  //!< position goals, motor current capped by the goal current (Dynamixel X operating mode 5)
     CONTROL_UNKNOWN           = 255
   };
 
@@ -61,13 +62,20 @@ public:
   bool setGoalVel(uint8_t id, float vel, ValueType t=VALUE_DEGREE);
   float goalVel(uint8_t id, ValueType t=VALUE_DEGREE);
   bool setGoalCur(uint8_t id, float cur, ValueType t=VALUE_COOKED);
+  //! Shutdown register (63): which hardware errors switch the torque off (X series: 0x04 overheating,
+  //! 0x10 electrical shock, 0x20 overload; default 0x34). EEPROM: torque goes off for a few ms while writing.
+  bool setShutdownMask(uint8_t id, uint8_t mask);
+  int shutdownMask(uint8_t id);
   float goalCur(uint8_t id, ValueType t=VALUE_COOKED);
 
   float load(uint8_t id);
+  //! Reads Present Temperature (146, deg C) from the servo now (one bus transaction). -1 if the read fails.
+  int readTemperature(uint8_t id);
   uint8_t errorStatus(uint8_t id);
   bool loadShutdownEnabled(uint8_t id);
   void setLoadShutdownEnabled(uint8_t id, bool yesno);
 
+  //! Position loop gains in the servo's own units (X series default P 800, I 0, D 0).
   bool setPIDValues(uint8_t id, uint16_t kp, uint16_t ki, uint16_t kd);
   
   Result switchTorque(uint8_t id, bool onoff);
@@ -104,6 +112,8 @@ protected:
   uint8_t userPktBufPresent[userPktBufCap], userPktBufLoad[userPktBufCap];
   bool torqueOffOnStop_;
 
+  void torqueOnAtPresent(uint8_t id);
+  void printFailureDiagnostics();
   bool getControlTableItemInfo(uint16_t model, uint8_t item, DYNAMIXEL::ControlTableItemInfo_t& info);
 
   typedef struct {

@@ -69,8 +69,8 @@ void bb::DCMotor::setEnabled(bool en) {
 }
 
 bb::Result bb::DCMotor::set(float speed) {
-  if(fabs(speed) < deadband_) speed = 0;
-  speed_ = constrain(speed, -255.0, 255.0);
+  if(fabsf(speed) < deadband_) speed = 0;
+  speed_ = constrain(speed, -255.0f, 255.0f);
   if(reverse_) speed_ = -speed_;
 
   if(scheme_ == SCHEME_A_B_PWM) {

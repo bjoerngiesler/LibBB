@@ -8,6 +8,7 @@
 #include "BBXBee.h"
 #include "BBWifiServer.h"
 #include "BBConsole.h"
+#include "BBFloatFormat.h"
 #include "BBRunloop.h"
 #include "BBConfigStorage.h"
 #include "BBFlashStore.h"
@@ -22,7 +23,7 @@
 
 // A couple of convenience macros
 #define WRAPPEDDIFF(a, b, max) ((a>=b) ? a-b : (max-b)+a)
-#define EPS_ 0.001
+#define EPS_ 0.001f
 #define EPSILON(x) ((x>-EPS_)&&(x<EPS_))
 
 #endif // LIBBB8_H

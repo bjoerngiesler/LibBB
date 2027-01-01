@@ -92,7 +92,7 @@ protected:
   float errDeadbandMin_, errDeadbandMax_;
   float goal_, ramp_, curSetpoint_;
   unsigned long lastCycleUS_;
-  static constexpr float MAX_DT = 0.5; // s
+  static constexpr float MAX_DT = 0.5f; // s
   bool firstCycle_; // first update() after reset() or a long pause: no I, no D
   float controlOffset_;
   bb::LowPassFilter differentialFilter_;

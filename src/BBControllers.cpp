@@ -10,11 +10,11 @@ bb::PIDController::PIDController(ControlInput& input, ControlOutput& output):
   output_(output), 
   autoupdate_(true),
   debug_(false),
-  inputScale_(1.0),
+  inputScale_(1.0f),
   reverse_(false),
   inhibit_(false),
-  ramp_(0.0),
-  differentialFilter_(5.0, 100) {
+  ramp_(0.0f),
+  differentialFilter_(5.0f, 100) {
   setControlParameters(0.0f, 0.0f, 0.0f);
   setIUnbounded();
   setControlUnbounded();
@@ -47,7 +47,7 @@ void bb::PIDController::update(void) {
 
   if(autoupdate_) input_.update();
 
-  float dt = timediffUS / 1e6; 
+  float dt = timediffUS / 1e6f; 
   if(dt <= 0) return; // called twice in the same microsecond - nothing to do, and no division by zero
   // Not updated for a long time (controller was off)? Then dt is meaningless - restart instead of
   // integrating err*dt in one go.
@@ -55,12 +55,12 @@ void bb::PIDController::update(void) {
 
   if(!EPSILON(ramp_) && !EPSILON(curSetpoint_ - goal_)) {
     if(curSetpoint_ < goal_) {
-      curSetpoint_ += fabs(ramp_*dt);
+      curSetpoint_ += fabsf(ramp_*dt);
       if(curSetpoint_ > goal_) {
         curSetpoint_ = goal_;
       }
     } else if(curSetpoint_ > goal_) {
-      curSetpoint_ -= fabs(ramp_*dt);
+      curSetpoint_ -= fabsf(ramp_*dt);
       if(curSetpoint_ < goal_) {
         curSetpoint_ = goal_;
       }

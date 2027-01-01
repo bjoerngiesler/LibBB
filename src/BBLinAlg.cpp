@@ -7,17 +7,17 @@ BLA::Matrix<3,3> bb::eulerToRot(float p, float r, float h) {
 
   Ax.Fill(0);
   Ax(0, 0) = 1; Ax(0, 1) = 0;                 Ax(0, 2) = 0;
-  Ax(1, 0) = 0; Ax(1, 1) = cos(DEG_TO_RAD*p); Ax(1, 2) = -sin(DEG_TO_RAD*p);
-  Ax(2, 0) = 0; Ax(2, 1) = sin(DEG_TO_RAD*p); Ax(2, 2) = cos(DEG_TO_RAD*p);
+  Ax(1, 0) = 0; Ax(1, 1) = cosf(float(DEG_TO_RAD)*p); Ax(1, 2) = -sinf(float(DEG_TO_RAD)*p);
+  Ax(2, 0) = 0; Ax(2, 1) = sinf(float(DEG_TO_RAD)*p); Ax(2, 2) = cosf(float(DEG_TO_RAD)*p);
 
   Ay.Fill(0);
-  Ay(0, 0) = cos(DEG_TO_RAD*r);  Ay(0, 1) = 0; Ay(0, 2) = sin(DEG_TO_RAD*r);
+  Ay(0, 0) = cosf(float(DEG_TO_RAD)*r);  Ay(0, 1) = 0; Ay(0, 2) = sinf(float(DEG_TO_RAD)*r);
   Ay(1, 0) = 0;                  Ay(1, 1) = 1; Ay(1, 2) = 0;
-  Ay(2, 0) = -sin(DEG_TO_RAD*r); Ay(2, 1) = 0; Ay(2, 2) = cos(DEG_TO_RAD*r);
+  Ay(2, 0) = -sinf(float(DEG_TO_RAD)*r); Ay(2, 1) = 0; Ay(2, 2) = cosf(float(DEG_TO_RAD)*r);
 
   Az.Fill(0);
-  Az(0, 0) = cos(DEG_TO_RAD*h); Az(0, 1) = -sin(DEG_TO_RAD*h); Az(0, 2) = 0;
-  Az(1, 0) = sin(DEG_TO_RAD*h); Az(1, 1) = cos(DEG_TO_RAD*h);  Az(1, 2) = 0;
+  Az(0, 0) = cosf(float(DEG_TO_RAD)*h); Az(0, 1) = -sinf(float(DEG_TO_RAD)*h); Az(0, 2) = 0;
+  Az(1, 0) = sinf(float(DEG_TO_RAD)*h); Az(1, 1) = cosf(float(DEG_TO_RAD)*h);  Az(1, 2) = 0;
   Az(2, 0) = 0;                 Az(2, 1) = 0;                  Az(2, 2) = 1;
 
   return Az*Ay*Ax;
@@ -25,27 +25,27 @@ BLA::Matrix<3,3> bb::eulerToRot(float p, float r, float h) {
 
 // The inverse of eulerToRot(): p is the rotation around x, r the one around y. (Until 2026-12-20 the two came back swapped.)
 void bb::rotToEuler(const BLA::Matrix<3, 3>& A, float &p, float &r, float &h) {
-  if(!EPSILON(fabs(A(2, 0))-1.0)) {
-    float p1 = -asin(A(2, 0));
-    float p2 = M_PI - p1;
-    float r1 = atan2(A(2,1)/cos(p1), A(2,2)/cos(p1));
-    float r2 = atan2(A(2,1)/cos(p2), A(2,2)/cos(p2));
-    float h1 = atan2(A(1,0)/cos(p1), A(0,0)/cos(p1));
-    float h2 = atan2(A(1,0)/cos(p2), A(0,0)/cos(p2));
+  if(!EPSILON(fabsf(A(2, 0))-1.0f)) {
+    float p1 = -asinf(A(2, 0));
+    float p2 = float(M_PI) - p1;
+    float r1 = atan2f(A(2,1)/cosf(p1), A(2,2)/cosf(p1));
+    float r2 = atan2f(A(2,1)/cosf(p2), A(2,2)/cosf(p2));
+    float h1 = atan2f(A(1,0)/cosf(p1), A(0,0)/cosf(p1));
+    float h2 = atan2f(A(1,0)/cosf(p2), A(0,0)/cosf(p2));
     
     // make compiler happy
     (void) r2;
     (void) h2;
 
-    p = RAD_TO_DEG*r1; r = RAD_TO_DEG*p1; h = RAD_TO_DEG*h1;   // p1 is the angle around y, r1 the one around x
+    p = float(RAD_TO_DEG)*r1; r = float(RAD_TO_DEG)*p1; h = float(RAD_TO_DEG)*h1;   // p1 is the angle around y, r1 the one around x
   } else {
     h = 0;
-    if(EPSILON(fabs(A(2,0))+1)) {
-      r = RAD_TO_DEG*M_PI_2;
-      p = RAD_TO_DEG*atan2(A(0,1), A(0,2));
+    if(EPSILON(fabsf(A(2,0))+1)) {
+      r = float(RAD_TO_DEG)*float(M_PI_2);
+      p = float(RAD_TO_DEG)*atan2f(A(0,1), A(0,2));
     } else {
-      r = RAD_TO_DEG*-M_PI_2;
-      p = RAD_TO_DEG*atan2(-A(0,1), -A(0,2));
+      r = float(RAD_TO_DEG)*-float(M_PI_2);
+      p = float(RAD_TO_DEG)*atan2f(-A(0,1), -A(0,2));
     }
   }
 }

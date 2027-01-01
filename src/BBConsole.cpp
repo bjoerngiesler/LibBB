@@ -2,6 +2,11 @@
 #include "BBConfigStorage.h"
 #include "BBRunloop.h"
 #include "BBCrash.h"
+#include "BBHeapTrace.h"
+#if defined(ARDUINO_ARCH_SAMD)
+#include "BBFlashStore.h"
+#endif
+#include "BBFloatFormat.h"
 // Projects with BBRemotes (the droids) get the parameter commands on BBRemotes' registry
 #if __has_include(<LibBBRemotes.h>)
 #include <LibBBRemotes.h>
@@ -139,6 +144,7 @@ bb::Console::Console() {
 }
 
 bb::Result bb::Console::initialize() {
+	useFloatFormatting(); // links LibBB's float number formatting on SAMD (BBFloatFormat.h)
 	serialStream_ = new SerialConsoleStream(Serial);
 	addConsoleStream(serialStream_); 
 
@@ -190,7 +196,7 @@ void bb::Console::removeConsoleStream(ConsoleStream* stream) {
 void bb::Console::handleStreamInput(ConsoleStream* stream) {
 	if(stream->available() == 0) return;
 
-	static String str;
+	String& str = stream->inputLine; // one per stream: two streams typing at once don't mix their lines
 	if(stream->readStringUntil('\n', str) == false) return;
 
 	std::vector<String> words;
@@ -275,6 +281,17 @@ bb::Result bb::Console::handleConsoleCommand(const std::vector<String>& words, C
 		return RES_OK;
 	}
 
+	else if(words[0] == "reboot") {
+		if(words.size() != 1) return RES_CMD_INVALID_ARGUMENT_COUNT;
+		delay(100);   // (no help line: D-O's autotune build has no bytes to spare)
+#if defined(ARDUINO_ARCH_SAMD)
+		NVIC_SystemReset();
+#elif defined(ARDUINO_ARCH_ESP32)
+		ESP.restart();
+#endif
+		return RES_OK;
+	}
+
 	else if(words[0] == "store") {
 #if defined(BB_HAVE_BBREMOTES)
 		if(!bb::rmt::ParameterRegistry::global().save()) return RES_CMD_FAILURE;
@@ -312,6 +329,9 @@ bb::Result bb::Console::handleConsoleCommand(const std::vector<String>& words, C
 #if defined(ARDUINO_ARCH_SAMD)
 	else if(words[0] == "crash") {
 		bb::crash::report();
+		bb::printf("Settings store: %u of %u bytes used, at 0x%lx\n", (unsigned)bb::FlashStore::store.used(),
+		           (unsigned)bb::FlashStore::store.capacity(), (unsigned long)bb::FlashStore::address());
+		bb::heapTraceReport();
 		return RES_OK;
 	}
 #endif

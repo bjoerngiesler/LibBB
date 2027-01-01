@@ -7,8 +7,8 @@
 #include "BBPacket.h"
 
 #include <math.h>
-#include <Adafruit_ISM330DHCX.h>
 #include <MadgwickAHRS.h>
+#include <Wire.h>
 
 namespace bb {
 
@@ -63,7 +63,6 @@ public:
   bool getFilteredPRH(float& p, float& r, float& h);
 
   IMUState getIMUState();
-  void printStats(const String& prefix = "");
 
   enum RotationAroundZ {
     ROTATE_0,
@@ -78,7 +77,10 @@ private:
   //! raw values. Returns false, with the arguments untouched, if the bus read fails.
   bool readSample(float& p, float& r, float& h, float& x, float& y, float& z);
 
-  void configure();                     // ranges and data rates
+  bool configure();                     // ranges and data rates
+  bool writeReg(uint8_t reg, uint8_t value);
+  bool readRegs(uint8_t reg, uint8_t* buf, uint8_t len);
+  bool dataReady();                     // gyro or accelerometer has a new sample
   bool retry();                         // after a dropout, see update()
   void resetBus();                      // frees a stuck I2C bus, logs why the read failed (SAMD only)
 
@@ -86,8 +88,6 @@ private:
 
   Madgwick madgwick_;
   bool available_;
-  Adafruit_ISM330DHCX imu_;
-  Adafruit_Sensor *temp_, *accel_, *gyro_;
   float calR_, calP_, calH_, calX_, calY_, calZ_;
   float lastR_, lastP_, lastH_;
   float lastX_, lastY_, lastZ_;

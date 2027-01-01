@@ -1,18 +1,26 @@
 #include "BBIMU.h"
 
 #include <LibBB.h>
+#include <Wire.h>
 
 #include <vector>
 #include <limits.h>
 
 // Datasheet sensitivities for the ranges set in begin(). Not full scale / 32768: for the gyro that would be 61 mdps,
-// 12.8% too low (which is what Adafruit_LSM6DS::readGyroscope() does, so don't use it).
+// 12.8% too low (which is what Adafruit_LSM6DS::readGyroscope() did).
 static const float GYRO_DPS_PER_LSB = 0.070f;     // +-2000 dps
 static const float ACCEL_G_PER_LSB = 0.000122f;   // +-4 g
 static const uint8_t MAX_FAILED_READS = 10;       // in a row, ~100 ms, then the IMU counts as gone until it answers again
 static const uint8_t RESET_FAILED_READS = 3;      // in a row, then the I2C bus is reset
 static const float MAX_FILTER_STEP = 0.02f;       // s, longer intervals are integrated in several steps
 static const float MAX_FILTER_GAP = 0.5f;         // s, longer pauses (self test) are cut to this
+// ISM330DHCX registers (datasheet DS13012). Talked to directly; the Adafruit library cost ~4 KB of flash.
+static const uint8_t REG_WHO_AM_I = 0x0F, CHIP_ID = 0x6B;
+static const uint8_t REG_CTRL1_XL = 0x10, CTRL1_XL_104HZ_4G = 0x48;  // ODR 0100 = 104 Hz, FS 10 = +-4 g
+static const uint8_t REG_CTRL2_G = 0x11, CTRL2_G_104HZ_2000DPS = 0x4C; // ODR 0100 = 104 Hz, FS 11 = +-2000 dps
+static const uint8_t REG_CTRL3_C = 0x12, CTRL3_C_BDU_IFINC = 0x44, CTRL3_C_SW_RESET = 0x01;
+static const uint8_t REG_STATUS = 0x1E, STATUS_XLDA = 0x01, STATUS_GDA = 0x02;
+static const uint8_t REG_OUT_TEMP_L = 0x20, REG_OUTX_L_G = 0x22;
 static const float CALIB_MAX_SPREAD_DPS = 5.0f;   // more than this between samples: the droid was moved
 
 bb::IMUControlInput::IMUControlInput(IMU& imu, IMUControlInput::ProbeType pt, bool inverse): filter_(100.0f, 100.0), imu_(imu) {
@@ -79,28 +87,24 @@ bool bb::IMU::begin(uint8_t addr) {
     return false;
   }
 
-  if(!imu_.begin_I2C(addr_)) {
+  uint8_t id = 0;
+  if(!readRegs(REG_WHO_AM_I, &id, 1) || id != CHIP_ID) {
+    Console::console.printfBroadcast("IMU at 0x%x: chip ID 0x%x, expected 0x%x\n", addr_, id, CHIP_ID);
+    return false;
+  }
+
+  // Software reset, as the Adafruit library did: registers back to their defaults, then our settings.
+  writeReg(REG_CTRL3_C, CTRL3_C_SW_RESET);
+  for(int i=0; i<10; i++) {
+    uint8_t ctrl3 = CTRL3_C_SW_RESET;
+    delay(1);
+    if(readRegs(REG_CTRL3_C, &ctrl3, 1) && !(ctrl3 & CTRL3_C_SW_RESET)) break;
+  }
+
+  if(!configure()) {
     Console::console.printfBroadcast("IMU setup at 0x%x failed!\n", addr_);
     return false;
   }
-
-  temp_ = imu_.getTemperatureSensor();
-  if(NULL == temp_) {
-    Console::console.printfBroadcast("could not get temp sensor!\n");
-    return false;
-  }
-  accel_ = imu_.getAccelerometerSensor();
-  if(NULL == accel_) {
-    Console::console.printfBroadcast("could not get accel sensor!\n");
-    return false;
-  }
-  gyro_ = imu_.getGyroSensor();
-  if(NULL == accel_) {
-    Console::console.printfBroadcast("could not get gyro sensor!\n");
-    return false;
-  }
-
-  configure();
   dataRate_ = 104.0;
   Runloop::runloop.setCycleTimeMicros(1000000/dataRate_);
   madgwick_.begin(dataRate_);
@@ -110,11 +114,33 @@ bool bb::IMU::begin(uint8_t addr) {
   return true;
 }
 
-void bb::IMU::configure() {
-  imu_.setAccelRange(LSM6DS_ACCEL_RANGE_4_G);       // the *_PER_LSB constants depend on these
-  imu_.setGyroRange(LSM6DS_GYRO_RANGE_2000_DPS);
-  imu_.setAccelDataRate(LSM6DS_RATE_104_HZ);
-  imu_.setGyroDataRate(LSM6DS_RATE_104_HZ);
+// The *_PER_LSB constants depend on these ranges. Block data update: the low and high byte of a value come from
+// the same sample. Register address increment for the burst reads.
+bool bb::IMU::configure() {
+  return writeReg(REG_CTRL3_C, CTRL3_C_BDU_IFINC) &&
+         writeReg(REG_CTRL1_XL, CTRL1_XL_104HZ_4G) &&
+         writeReg(REG_CTRL2_G, CTRL2_G_104HZ_2000DPS);
+}
+
+bool bb::IMU::writeReg(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(addr_);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+bool bb::IMU::readRegs(uint8_t reg, uint8_t* buf, uint8_t len) {
+  Wire.beginTransmission(addr_);
+  Wire.write(reg);
+  if(Wire.endTransmission(false) != 0) return false;
+  if(Wire.requestFrom((int)addr_, (int)len) != len) return false;
+  for(uint8_t i=0; i<len; i++) buf[i] = Wire.read();
+  return true;
+}
+
+bool bb::IMU::dataReady() {
+  uint8_t status = 0;
+  return readRegs(REG_STATUS, &status, 1) && (status & (STATUS_XLDA | STATUS_GDA));
 }
 
 bool bb::IMU::retry() {
@@ -136,21 +162,11 @@ bool bb::IMU::retry() {
   return true;
 }
 
-void bb::IMU::printStats(const String& prefix) {
-  if(!available_ || NULL == temp_ || NULL == accel_ || NULL == gyro_)
-    return;
-
-  Serial.println(prefix);
-  temp_->printSensorDetails();
-  accel_->printSensorDetails();
-  gyro_->printSensorDetails();
-}
-
 bool bb::IMU::readSample(float& p, float& r, float& h, float& x, float& y, float& z) {
   uint8_t buf[12];                      // gyro x, y, z, then accel x, y, z; 16 bit, low byte first
 
   Wire.beginTransmission(addr_);
-  Wire.write((uint8_t)LSM6DS_OUTX_L_G);
+  Wire.write(REG_OUTX_L_G);
   readError_ = READ_NO_ANSWER;
   if(Wire.endTransmission(false) != 0) { failedReadsTotal_++; return false; }
   readError_ = READ_SHORT;
@@ -213,7 +229,7 @@ bool bb::IMU::update(bool block) {
 
   int timeout = 3;
   if(block == true) {
-    while(!imu_.gyroscopeAvailable() && !imu_.accelerationAvailable()) {
+    while(!dataReady()) {
       if(timeout < 0) {
         return false;
       }
@@ -381,9 +397,8 @@ bool bb::IMU::calibrate(ConsoleStream *stream, int milliseconds, int step) {
     Console::console.printfBroadcast("IMU moved during calibration (rates vary by %.1f deg/s), heading may drift\n", spread);
   }
 
-  sensors_event_t t;
-  temp_->getEvent(&t);
-  float temp = t.temperature;
+  uint8_t tbuf[2] = {0, 0};             // 256 per degree, 0 = 25 deg C
+  float temp = readRegs(REG_OUT_TEMP_L, tbuf, 2) ? 25.0f + int16_t(tbuf[0] | (tbuf[1] << 8)) / 256.0f : NAN;
 
   if(stream) {
     stream->printf("Calib finished (%d cycles, temp %.1f°C, rates vary by %.2f deg/s)\n", count, temp, spread);
